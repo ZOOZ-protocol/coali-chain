@@ -2,6 +2,6 @@ FROM node:24-slim
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
-COPY index.mjs alerts.mjs migrate-trust-keys.mjs ./
+COPY index.mjs alerts.mjs migrate-trust-keys.mjs voteCodec.mjs votePlan.mjs ./
 USER node
 CMD ["node", "index.mjs"]

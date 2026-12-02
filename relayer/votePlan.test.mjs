@@ -35,10 +35,20 @@ test("a vote without a wallet stays on the relayer", () => {
   assert.equal(voteSigningPlan({ kind: "Direct", signed_by: "relayer", has_wallet: false }), "relayer");
 });
 
-test("a direct vote for a wallet user without a signature is refused", () => {
+test("a direct vote for a wallet user without a signature is refused once signatures are required", () => {
   assert.throws(
     () => voteSigningPlan({ kind: "Direct", signed_by: "relayer", has_wallet: true }),
     /refusing to server-sign a direct vote/,
+  );
+});
+
+test("a direct vote for a wallet user without a signature is signed by the relayer while the setting is off", () => {
+  assert.equal(
+    voteSigningPlan(
+      { kind: "Direct", signed_by: "relayer", has_wallet: true },
+      { allowUnsignedWalletDirect: true },
+    ),
+    "relayer",
   );
 });
 

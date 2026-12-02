@@ -245,6 +245,8 @@ class Defer extends Error {}
 
 // Number of eligible voters (user_meets_vote_eligibility), read once per tick.
 let eligibleVoters = null;
+// True while wallet holders still vote through cast_vote (the setting is not true).
+let allowUnsignedWalletDirect = true;
 async function electorate() {
   if (eligibleVoters === null) eligibleVoters = Number(await rest("rpc/chain_eligible_voter_count", { method: "POST", body: {} }));
   return eligibleVoters;
@@ -307,7 +309,7 @@ async function prepare(row, tick) {
     };
   }
   if (row.kind === "vote") {
-    const plan = voteSigningPlan(p);
+    const plan = voteSigningPlan(p, { allowUnsignedWalletDirect });
     const commitment = commitmentOf(p.decision_id, p.option_id, p.salt);
     const id = uuidBytes(p.decision_id);
     let voterPub;
@@ -706,8 +708,20 @@ async function step(label, fn, { quiet = false } = {}) {
   }
 }
 
+async function refreshWalletVoteSignature() {
+  try {
+    const rows = await rest("platform_settings?select=value&id=eq.wallet_vote_signature_required");
+    const value = Array.isArray(rows) ? rows[0]?.value : null;
+    allowUnsignedWalletDirect = value !== true;
+  } catch (e) {
+    if (isOutage(e)) throw e;
+    log("wallet_vote_signature_required:", e.message ?? e);
+  }
+}
+
 async function tick() {
   eligibleVoters = null;
+  await refreshWalletVoteSignature();
   const kycStamps = await step("inscription des KYC refusée", syncKycAttestations);
   if (kycStamps) log(`kyc: ${kycStamps} stamps written`);
   const zoozConfirmed = await step("zooz transfer check failed", confirmZoozTransfers, { quiet: true });
