@@ -31,7 +31,9 @@
 import { ApiPromise, WsProvider } from "@polkadot/api";
 import { Keyring } from "@polkadot/keyring";
 import { compactAddLength, stringToU8a, u8aConcat, u8aToHex, hexToU8a, u8aEq } from "@polkadot/util";
-import { blake2AsU8a, cryptoWaitReady } from "@polkadot/util-crypto";
+import { blake2AsU8a, cryptoWaitReady, encodeAddress, signatureVerify } from "@polkadot/util-crypto";
+import { commitmentOf, uuidBytes, votePayload } from "./voteCodec.mjs";
+import { voteSigningPlan } from "./votePlan.mjs";
 import { createAlerts, isOutage } from "./alerts.mjs";
 
 const env = (k, d) => {
@@ -142,22 +144,7 @@ function canonicalJson(v) {
   return JSON.stringify(v);
 }
 
-const uuidBytes = (uuid) => hexToU8a(`0x${uuid.replace(/-/g, "")}`);
-const commitmentOf = (decisionId, optionId, saltHex) =>
-  blake2AsU8a(stringToU8a(`coali/commit/v1|${decisionId}|${optionId}|${saltHex}`));
-const KIND_INDEX = { Direct: 0, Inferred: 1 };
 const MAX_CONTENT = 8192;
-
-function votePayload(decisionId, voterPub, commitment, kind) {
-  return u8aConcat(
-    compactAddLength(stringToU8a("coali/vote/v1")),
-    CHAIN_TAG,
-    uuidBytes(decisionId),
-    voterPub,
-    commitment,
-    new Uint8Array([KIND_INDEX[kind]]),
-  );
-}
 
 // Merkle v2: domain-separated leaves (0x00) and nodes (0x01); leaves sorted bytewise; an odd
 // node is carried up unchanged.
@@ -320,12 +307,29 @@ async function prepare(row, tick) {
     };
   }
   if (row.kind === "vote") {
-    const voter = voterKey(p.user_id, p.decision_id);
+    const plan = voteSigningPlan(p);
     const commitment = commitmentOf(p.decision_id, p.option_id, p.salt);
-    const result = { commitment: u8aToHex(commitment), voter_public: u8aToHex(voter.publicKey) };
-    const extra = { chain_address: voter.address };
     const id = uuidBytes(p.decision_id);
-    const onChain = await api.query.coaliLedger.votes(id, voter.address);
+    let voterPub;
+    let voterAddress;
+    let signatureBytes;
+    if (plan === "wallet") {
+      voterPub = hexToU8a(p.voter_public);
+      signatureBytes = hexToU8a(p.voter_signature);
+      const payload = votePayload(p.decision_id, voterPub, commitment, p.kind, CHAIN_TAG);
+      if (!signatureVerify(payload, signatureBytes, voterPub).isValid) {
+        throw new Error("bad wallet vote signature");
+      }
+      voterAddress = encodeAddress(voterPub, api.registry.chainSS58 ?? 42);
+    } else {
+      const voter = voterKey(p.user_id, p.decision_id);
+      voterPub = voter.publicKey;
+      voterAddress = voter.address;
+      signatureBytes = voter.sign(votePayload(p.decision_id, voterPub, commitment, p.kind, CHAIN_TAG));
+    }
+    const result = { commitment: u8aToHex(commitment), voter_public: u8aToHex(voterPub) };
+    const extra = { chain_address: voterAddress };
+    const onChain = await api.query.coaliLedger.votes(id, voterAddress);
     if (onChain.isSome) {
       if (!u8aEq(onChain.unwrap().commitment, commitment)) throw new Error("vote on chain differs from this row");
       return { done: result, extra };
@@ -348,10 +352,10 @@ async function prepare(row, tick) {
       }
       tick.votes.set(key, (tick.votes.get(key) ?? 0) + 1);
     }
-    const signature = { Sr25519: voter.sign(votePayload(p.decision_id, voter.publicKey, commitment, p.kind)) };
+    const signature = { Sr25519: signatureBytes };
     return {
       pre,
-      tx: api.tx.coaliLedger.recordVote(id, voter.address, commitment, p.kind, signature),
+      tx: api.tx.coaliLedger.recordVote(id, voterAddress, commitment, p.kind, signature),
       result,
       extra,
     };
