@@ -34,6 +34,7 @@ import { compactAddLength, stringToU8a, u8aConcat, u8aToHex, hexToU8a, u8aEq } f
 import { blake2AsU8a, cryptoWaitReady, encodeAddress, signatureVerify } from "@polkadot/util-crypto";
 import { commitmentOf, uuidBytes, votePayload } from "./voteCodec.mjs";
 import { voteSigningPlan } from "./votePlan.mjs";
+import { welcomeAction } from "./welcome.mjs";
 import { createAlerts, isOutage } from "./alerts.mjs";
 
 const env = (k, d) => {
@@ -615,15 +616,36 @@ async function payZoozWelcomes() {
   const settings = await rest("platform_settings?select=value&id=eq.zooz_chain");
   const amount = BigInt(Math.round(Number(settings?.[0]?.value?.welcome_amount ?? 10))) * ZOOZ_UNIT;
   if (amount <= 0n) return 0;
-  // Marked first, so that a crash never pays twice.
+  const payable = [];
   for (const r of rows) {
+    let prior;
+    try {
+      prior = await rest(
+        `zooz_chain_transfers?select=tx_hash&to_user_id=eq.${r.user_id}&kind=eq.welcome&status=eq.confirmed&limit=1`,
+      );
+    } catch (e) {
+      log(`welcome history unreadable for ${r.user_id}, not paying: ${e.message}`);
+      continue;
+    }
+    if (welcomeAction(prior) === "skip") {
+      await rest(`zooz_wallets?user_id=eq.${r.user_id}`, {
+        method: "PATCH",
+        body: { welcome_paid_at: new Date().toISOString(), welcome_tx_hash: prior[0]?.tx_hash ?? null },
+      });
+      continue;
+    }
+    payable.push(r);
+  }
+  if (!payable.length) return 0;
+  // Marked first, so that a crash never pays twice.
+  for (const r of payable) {
     await rest(`zooz_wallets?user_id=eq.${r.user_id}`, { method: "PATCH", body: { welcome_paid_at: new Date().toISOString() } });
   }
   let nonce = (await api.rpc.system.accountNextIndex(welcomeKey.address)).toNumber();
-  const results = await Promise.all(rows.map((r) => submit(api.tx.balances.transferKeepAlive(r.address, amount), nonce++, welcomeKey)));
+  const results = await Promise.all(payable.map((r) => submit(api.tx.balances.transferKeepAlive(r.address, amount), nonce++, welcomeKey)));
   let paid = 0;
   for (const [i, res] of results.entries()) {
-    const r = rows[i];
+    const r = payable[i];
     if (!res.ok) {
       log(`welcome for ${r.user_id}: ${res.error}`);
       await rest(`zooz_wallets?user_id=eq.${r.user_id}`, { method: "PATCH", body: { welcome_paid_at: null } });
