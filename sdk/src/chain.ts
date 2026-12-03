@@ -2,13 +2,20 @@
 import { ApiPromise, WsProvider } from "@polkadot/api";
 import { TESTNET, type Network } from "./networks.js";
 import { decisionId, merkleRoot, toHex, voteLeaf, type Hex } from "./proofs.js";
+import { CHECK_PQ_SIGNED_EXTENSIONS, ensurePqExtensionRegistered } from "./pqExtension.js";
 
 export type { ApiPromise };
 
-/** Connects to a Coalichain node. Call `api.disconnect()` when done. */
-export function connect(network: Network | string = TESTNET): Promise<ApiPromise> {
+/** Connects to a Coalichain node (runtime 211 signed extensions registered). Call `api.disconnect()` when done. */
+export async function connect(network: Network | string = TESTNET): Promise<ApiPromise> {
   const url = typeof network === "string" ? network : network.rpc;
-  return ApiPromise.create({ provider: new WsProvider(url), noInitWarn: true });
+  const api = await ApiPromise.create({
+    provider: new WsProvider(url),
+    noInitWarn: true,
+    signedExtensions: CHECK_PQ_SIGNED_EXTENSIONS,
+  });
+  ensurePqExtensionRegistered(api);
+  return api;
 }
 
 // Storage values are returned by @polkadot/api as codecs; the helpers below expose plain objects.

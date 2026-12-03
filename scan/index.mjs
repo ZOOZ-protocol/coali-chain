@@ -24,6 +24,12 @@ const PORT = Number(process.env.PORT ?? 8090);
 const BATCH = Number(process.env.BATCH ?? 20);
 const SS58 = 42;
 
+// Runtime 211: CheckPqSignature must be registered or extrinsic decoding misaligns.
+const CHECK_PQ_SIGNED_EXTENSIONS = {
+  AuthorizeCall: { extrinsic: {}, payload: {} },
+  CheckPqSignature: { extrinsic: { mldsaSig: "Option<Bytes>" }, payload: {} },
+};
+
 // Events that every signed extrinsic emits; hidden from summaries.
 const NOISE = new Set([
   "system.ExtrinsicSuccess",
@@ -70,7 +76,12 @@ async function connect() {
     try { await api.disconnect(); } catch {}
     api = null;
   }
-  api = await ApiPromise.create({ provider: new WsProvider(WS), noInitWarn: true });
+  api = await ApiPromise.create({
+    provider: new WsProvider(WS),
+    noInitWarn: true,
+    signedExtensions: CHECK_PQ_SIGNED_EXTENSIONS,
+  });
+  api.registry.setSignedExtensions(api.registry.signedExtensions, CHECK_PQ_SIGNED_EXTENSIONS);
   if (listening) onFinalized = await api.rpc.chain.subscribeFinalizedHeads(() => sync());
 }
 
@@ -133,6 +144,61 @@ function named(data, names) {
   return out;
 }
 
+/** Classic | Hybrid from a UserProof codec (recordVote / recordTrust). */
+function userProofKind(codec) {
+  if (!codec) return null;
+  try {
+    if (codec.isHybrid) return "Hybrid";
+    if (codec.isClassic) return "Classic";
+    const t = codec.type?.toString?.() ?? codec.toRawType?.() ?? "";
+    if (/Hybrid/i.test(t)) return "Hybrid";
+    if (/Classic/i.test(t)) return "Classic";
+    const j = codec.toJSON?.();
+    if (j && typeof j === "object") {
+      if ("Hybrid" in j || "hybrid" in j) return "Hybrid";
+      if ("Classic" in j || "classic" in j) return "Classic";
+    }
+  } catch {}
+  return null;
+}
+
+function proofKindFromCall(method) {
+  if (method.section === "coaliLedger" && method.method === "recordVote") {
+    return userProofKind(method.args[4]);
+  }
+  if (method.section === "coaliLedger" && method.method === "recordTrust") {
+    return userProofKind(method.args[5]);
+  }
+  if (method.section === "utility" && (method.method === "batch" || method.method === "batchAll")) {
+    const calls = method.args[0];
+    const kinds = [];
+    try {
+      for (const c of calls) {
+        const inner = c.asCall ?? c.call ?? c;
+        const k = proofKindFromCall(inner);
+        if (k) kinds.push(k);
+      }
+    } catch {}
+    if (kinds.includes("Hybrid")) return "Hybrid";
+    if (kinds.includes("Classic")) return "Classic";
+  }
+  return null;
+}
+
+/** True when CheckPqSignature carries an ML-DSA sig (account has registered PQ key). */
+function extrinsicPqSigned(ex) {
+  try {
+    const sig = ex.signature?.mldsaSig;
+    if (!sig) return false;
+    if (typeof sig.isSome === "boolean") return sig.isSome;
+    if (sig.isNone === true) return false;
+    const j = sig.toJSON?.();
+    return j != null && j !== null;
+  } catch {
+    return false;
+  }
+}
+
 function callArgs(method) {
   const out = {};
   method.args.forEach((a, i) => {
@@ -142,6 +208,8 @@ function callArgs(method) {
     if (s && s.length > 2000) v = `<${a.encodedLength} bytes>`;
     out[name] = v;
   });
+  const proofKind = proofKindFromCall(method);
+  if (proofKind) out.proofKind = proofKind;
   return out;
 }
 
@@ -190,12 +258,27 @@ function store({ n, hash, block, events, author }) {
     const failed = evs.find((e) => e.section === "system" && e.method === "ExtrinsicFailed");
     const fee = evs.find((e) => e.section === "transactionPayment" && e.method === "TransactionFeePaid");
     const signer = ex.isSigned ? normAddr(ex.signer.toString()) : null;
+    const args = callArgs(ex.method);
+    const pqSigned = extrinsicPqSigned(ex);
+    if (pqSigned) args.pqSigned = true;
     insXt.run(
       n, i, ex.hash.toHex(), signer, ex.method.section, ex.method.method,
-      JSON.stringify(callArgs(ex.method)), failed ? 0 : 1,
+      JSON.stringify(args), failed ? 0 : 1,
       failed ? errorName(failed.data[0]) : null, fee ? fee.data[1].toString() : null, ts,
     );
     if (signer) insAct.run(signer, n, i);
+    // Stamp proofKind / pqSigned onto VoteRecorded / TrustRecorded event JSON for this extrinsic.
+    if (args.proofKind || pqSigned) {
+      const patch = {};
+      if (args.proofKind) patch.proofKind = args.proofKind;
+      if (pqSigned) patch.pqSigned = true;
+      const rows = q("SELECT i, data FROM evs WHERE n=? AND x=? AND section='coaliLedger' AND method IN ('VoteRecorded','TrustRecorded')").all(n, i);
+      for (const row of rows) {
+        let data;
+        try { data = JSON.parse(row.data); } catch { continue; }
+        q("UPDATE evs SET data=? WHERE n=? AND i=?").run(JSON.stringify({ ...data, ...patch }), n, row.i);
+      }
+    }
   });
   insBlock.run(n, hash, block.header.parentHash.toHex(), ts, author, block.extrinsics.length, events.length);
 }
@@ -952,7 +1035,7 @@ const routes = {
   async account(p) {
     const addr = normAddr(p.id);
     if (!addr) return null;
-    const [info, verified, trustReceived, verifiedTrust, founders, candidateTrust, offline, validators, attester] = await Promise.all([
+    const [info, verified, trustReceived, verifiedTrust, founders, candidateTrust, offline, validators, attester, pqKey] = await Promise.all([
       api.query.system.account(addr),
       api.query.proofOfTrust.verified(addr),
       api.query.coaliLedger.trustReceived(addr),
@@ -962,6 +1045,7 @@ const routes = {
       api.query.proofOfTrust.offline(addr),
       api.query.session.validators(),
       api.query.coaliLedger.attesters(addr),
+      api.query.pqKeys?.accountPqKeys?.(addr) ?? null,
     ]);
     // Per category from runtime 207: domains across apps, positions per app.
     const [inDomains, forPositions] = await Promise.all([
@@ -994,6 +1078,7 @@ const routes = {
       offline: offline.isSome,
       validator: validators.some((v) => v.eq(addr)),
       attester: attester.isSome,
+      pqKey: !!(pqKey && pqKey.isSome),
       produced: q("SELECT COUNT(*) c FROM blocks WHERE author=?").get(addr).c,
       total: q("SELECT COUNT(*) c FROM acts WHERE addr=?").get(addr).c,
       history,

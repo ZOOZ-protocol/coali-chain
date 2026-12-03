@@ -144,7 +144,12 @@ const ev = (x, k) => (x.events || []).find((e) => `${e.section}.${e.method}` ===
 const evs = (x, k) => (x.events || []).filter((e) => `${e.section}.${e.method}` === k);
 
 // ---------- transaction decoding ----------
-const MODULES = { utility: t("Batch", "Groupé"), assets: "Tokens", nfts: "NFT", tokenAllowlist: t("Token allowlist", "Liste blanche"), coaliLedger: "Coali Ledger", proofOfTrust: "Proof of Trust", zoozEconomy: "ZOOZ Economy", balances: "Balances", session: "Session", sudo: "Sudo", grandpa: "GRANDPA" };
+const MODULES = { utility: t("Batch", "Groupé"), assets: "Tokens", nfts: "NFT", tokenAllowlist: t("Token allowlist", "Liste blanche"), coaliLedger: "Coali Ledger", proofOfTrust: "Proof of Trust", zoozEconomy: "ZOOZ Economy", balances: "Balances", session: "Session", sudo: "Sudo", grandpa: "GRANDPA", pqKeys: "PQ Keys" };
+/** Small additive badge — tooltip only; no extra copy. */
+const pqBadge = (d) =>
+  d && (d.proofKind === "Hybrid" || d.pqSigned || d.pqKey)
+    ? `<span class="tag ok" title="${esc(t("Signed with protection against quantum computers", "Signé avec une protection contre les ordinateurs quantiques"))}">${t("Post-quantum", "Post-quantique")}</span>`
+    : "";
 function methodName(x) {
   const k = `${x.section}.${x.method}`;
   const m = {
@@ -158,6 +163,7 @@ function methodName(x) {
     "assets.burn": t("Burn Token", "Détruire des tokens"), "nfts.create": t("Create NFT Collection", "Créer une collection NFT"), "nfts.mint": t("Mint NFT", "Créer un NFT"),
     "nfts.transfer": t("NFT Transfer", "Envoi de NFT"), "nfts.setMetadata": t("NFT Details", "Détails du NFT"), "nfts.setCollectionMetadata": t("Collection Details", "Détails de la collection"),
     "tokenAllowlist.fixSupply": t("Lock Supply", "Bloquer la quantité"), "tokenAllowlist.allow": t("Allowlist Add", "Liste blanche +"), "tokenAllowlist.remove": t("Allowlist Remove", "Liste blanche −"), "tokenAllowlist.setRestricted": t("Token Rules", "Règles du token"),
+    "pqKeys.registerPqKey": t("Post-quantum key", "Clé post-quantique"),
   }[k];
   if (m) return m;
   const s = (x.method || "").replace(/([A-Z])/g, " $1");
@@ -190,9 +196,11 @@ function eventLabel(e, me) {
       if (me && d.from === me) return `<span class="tag warn">${t("Sent", "Envoyé")}</span> <b>${amount(d.amount)}</b> ${t("to", "à")} ${addr(d.to)}`;
       return `${t("Transfer of", "Transfert de")} <b>${amount(d.amount)}</b> ${t("from", "de")} ${addr(d.from)} ${t("to", "à")} ${addr(d.to)}`;
     case "coaliLedger.VoteRecorded":
-      return `🗳️ ${t("Anonymous vote on decision", "Vote anonyme sur la décision")} ${decLink(d.decisionId)}`;
+      return `🗳️ ${t("Anonymous vote on decision", "Vote anonyme sur la décision")} ${decLink(d.decisionId)} ${pqBadge(d)}`;
     case "coaliLedger.TrustRecorded":
-      return `🤝 ${addr(d.truster)} ${isRevoke(d) ? t("withdrew their trust from", "a retiré sa confiance à") : t("trusts", "fait confiance à")} ${addr(d.trusted)}`;
+      return `🤝 ${addr(d.truster)} ${isRevoke(d) ? t("withdrew their trust from", "a retiré sa confiance à") : t("trusts", "fait confiance à")} ${addr(d.trusted)} ${pqBadge(d)}`;
+    case "pqKeys.PqKeyRegistered":
+      return `${pqBadge({ pqKey: true })} ${addr(d.who)}`;
     case "coaliLedger.DecisionRegistered":
       return `📄 ${t("New decision put to a vote", "Nouvelle décision soumise au vote")} ${decLink(d.decisionId)}`;
     case "coaliLedger.SnapshotPublished":
@@ -311,13 +319,13 @@ function explain(x) {
     const d = e.data || {};
     switch (`${e.section}.${e.method}`) {
       case "coaliLedger.VoteRecorded":
-        out.push(`<p class="lead">🗳️ ${t("An anonymous vote was recorded on decision", "Un vote anonyme a été enregistré sur la décision")} ${decLink(d.decisionId, 8)}.</p>
+        out.push(`<p class="lead">🗳️ ${t("An anonymous vote was recorded on decision", "Un vote anonyme a été enregistré sur la décision")} ${decLink(d.decisionId, 8)} ${pqBadge(d)}.</p>
           <p>${t("The voter signed with a <b>one-time address</b>", "Le votant a signé avec une <b>adresse à usage unique</b>")} (${addr(d.voter)}) ${t("created only for this vote: nobody can link it to a person.", "créée uniquement pour ce vote : personne ne peut la relier à une personne.")}</p>
           <p>${t("The choice is <b>sealed</b> 🔒: the commitment", "Le choix est <b>scellé</b> 🔒 : l'engagement")} <span class="mono sm">${esc(short(d.commitment, 10))}</span> ${t("is a fingerprint of (decision + choice + a secret known only to the voter). The vote counts in the results. The voter finds the proof of their choice in their app (\"My blockchain proofs\") and can check it here.", "est une empreinte de (décision + choix + un secret connu du seul votant). Le vote compte dans les résultats. Le votant retrouve la preuve de son choix dans son app (« Mes preuves Blockchain ») et peut la vérifier ici.")}</p>
           <p>${t("Type", "Type")} : ${JSON.stringify(d.kind).includes("Inferred") ? t("<b>vote from the voter's board</b> (deduced from the people they trust, then confirmed)", "<b>vote issu du board du votant</b> (déduit des personnes à qui il fait confiance, puis confirmé)") : t("<b>direct vote</b> (the voter chose themselves)", "<b>vote direct</b> (le votant a choisi lui-même)")}.</p>`);
         break;
       case "coaliLedger.TrustRecorded":
-        out.push(`<p class="lead">🤝 ${addr(d.truster)} ${isRevoke(d) ? t("withdrew their trust from", "a retiré sa confiance à") : t("gave their trust to", "a donné sa confiance à")} ${addr(d.trusted)}${d.category && d.category !== "0" ? ` <span class="muted">(${catLabel(d.category)})</span>` : ""}.</p>
+        out.push(`<p class="lead">🤝 ${addr(d.truster)} ${isRevoke(d) ? t("withdrew their trust from", "a retiré sa confiance à") : t("gave their trust to", "a donné sa confiance à")} ${addr(d.trusted)}${d.category && d.category !== "0" ? ` <span class="muted">(${catLabel(d.category)})</span>` : ""} ${pqBadge(d)}.</p>
           <p>${t("Trusts are public. They decide who represents whom, and who can become a validator (Proof of Trust). The addresses are pseudonymous: they do not reveal any name.", "Les trusts sont publics. Ils décident qui représente qui, et qui peut devenir validateur (Proof of Trust). Les adresses sont des pseudonymes : elles ne révèlent aucun nom.")}</p>`);
         break;
       case "coaliLedger.DecisionRegistered":
@@ -499,7 +507,7 @@ async function txPage(id) {
     <hr>
     ${kvRow(t("From", "De"), x.signer ? `${addr(x.signer, 6, true)} ${copyBtn(x.signer)}` : "—", t("The account that signed and paid for the transaction", "Le compte qui a signé et payé la transaction"))}
     ${kvRow(t("Interacted With (To)", "Interagit avec (À)"), f.to)}
-    ${kvRow(t("Method", "Méthode"), `<span class="method">${esc(methodName(x))}</span> <span class="mono sm muted">${esc(x.section)}.${esc(x.method)}</span>`)}
+    ${kvRow(t("Method", "Méthode"), `<span class="method">${esc(methodName(x))}</span> <span class="mono sm muted">${esc(x.section)}.${esc(x.method)}</span> ${pqBadge(x.args)}`)}
     <hr>
     ${kvRow(t("Value", "Valeur"), f.text ? f.text : `${amount(f.value)} ${BigInt(f.value) > 0n && PRICE ? `<span class="muted">(${usdOf(f.value, 2)})</span>` : ""}`)}
     ${kvRow(t("Transaction Fee", "Frais de transaction"), `${amount(x.fee, 6)} ${PRICE && x.fee ? `<span class="muted">(${usdOf(x.fee, 4)})</span>` : ""}${split ? `<div class="sm muted">${split.author}% ${t("to the validator", "au validateur")} · ${split.foundation}% ${t("to the foundation", "à la fondation")} · ${split.app}% ${t("to the app", "à l'app")}</div>` : ""}`, t("Fees are pegged to the dollar", "Les frais sont indexés sur le dollar"))}
@@ -520,6 +528,7 @@ async function accountPage(id, p) {
     a.offline && `<span class="tag warn">${t("Offline", "Hors ligne")}</span>`,
     a.verified && `<span class="tag ok">🪪 ${t("Identity verified", "Identité vérifiée")}</span>`,
     a.attester && `<span class="tag acc">${t("Approved app", "App approuvée")}</span>`,
+    a.pqKey && pqBadge({ pqKey: true }),
   ].filter(Boolean).join(" ");
   const last = a.history[a.history.length - 1];
   app().innerHTML = `${title(t("Address", "Adresse"), `<span class="mono">${esc(a.address)}</span> ${copyBtn(a.address)} ${tags}`)}
@@ -750,8 +759,8 @@ async function votesPage(p) {
   };
   const col = (e) => {
     const d = e.data;
-    if (tab === "votes") return `<td>${decLink(d.decisionId)}</td><td>${addr(d.voter)}</td><td>${JSON.stringify(d.kind).includes("Inferred") ? `<span class="tag acc">${t("From board", "Via board")}</span>` : `<span class="tag">${t("Direct", "Direct")}</span>`}</td><td>🔒 <span class="muted">${t("sealed", "scellé")}</span></td>`;
-    if (tab === "trusts") return `<td>${addr(d.truster)}</td><td>${isRevoke(d) ? `<span class="tag bad">✕ ${t("withdrew", "retire")}</span>` : `<span class="arrow">→</span>`}</td><td>${addr(d.trusted)}</td><td>${d.category && d.category !== "0" ? catLabel(d.category) : `<span class="muted">${t("general", "générale")}</span>`}</td>`;
+    if (tab === "votes") return `<td>${decLink(d.decisionId)} ${pqBadge(d)}</td><td>${addr(d.voter)}</td><td>${JSON.stringify(d.kind).includes("Inferred") ? `<span class="tag acc">${t("From board", "Via board")}</span>` : `<span class="tag">${t("Direct", "Direct")}</span>`}</td><td>🔒 <span class="muted">${t("sealed", "scellé")}</span></td>`;
+    if (tab === "trusts") return `<td>${addr(d.truster)} ${pqBadge(d)}</td><td>${isRevoke(d) ? `<span class="tag bad">✕ ${t("withdrew", "retire")}</span>` : `<span class="arrow">→</span>`}</td><td>${addr(d.trusted)}</td><td>${d.category && d.category !== "0" ? catLabel(d.category) : `<span class="muted">${t("general", "générale")}</span>`}</td>`;
     if (tab === "decisions") return `<td>${decLink(d.decisionId, 8)}</td><td>${catLabel(d.category)}</td><td class="mono sm">${esc(short(d.contentHash, 10))}</td><td></td>`;
     if (tab === "results") return `<td>${decLink(d.decisionId, 8)}</td><td>#${esc(d.seq)}</td><td class="mono sm">${esc(short(d.merkleRoot, 10))}</td><td>${d.isFinal ? `<span class="tag ok">${t("final", "définitif")}</span>` : `<span class="tag">${t("interim", "intermédiaire")}</span>`}</td>`;
     return `<td>${addr(d.trustAddress)}</td><td>${d.verified ? `<span class="tag ok">🪪 ${t("verified", "vérifiée")}</span>` : `<span class="tag bad">${t("removed", "retirée")}</span>`}</td><td></td><td></td>`;

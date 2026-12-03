@@ -58,6 +58,10 @@ export interface VoteRecordedData {
   voter: string;
   commitment: Hex;
   kind: VoteKind;
+  /** Indexed from extrinsic UserProof when Hybrid; absent on older rows. */
+  proofKind?: "Classic" | "Hybrid";
+  /** True when the submitting extrinsic carried CheckPqSignature. */
+  pqSigned?: boolean;
 }
 
 export interface TrustRecordedData {
@@ -66,6 +70,8 @@ export interface TrustRecordedData {
   category: string;
   action: "Give" | "Revoke";
   nonce: string;
+  proofKind?: "Classic" | "Hybrid";
+  pqSigned?: boolean;
 }
 
 export interface DecisionRegisteredData {

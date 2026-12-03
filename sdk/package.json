@@ -1,7 +1,7 @@
 {
   "name": "@zooz-protocol/sdk",
-  "version": "0.4.0",
-  "description": "TypeScript SDK for Coalichain (ZOOZ Protocol): read votes, trusts and decisions, verify vote proofs, create tokens and NFTs, connect browser wallets.",
+  "version": "0.5.0",
+  "description": "TypeScript SDK for Coalichain (ZOOZ Protocol): read votes, trusts and decisions, verify vote proofs (classic + hybrid ML-DSA-65), create tokens and NFTs, connect browser wallets.",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
@@ -34,24 +34,40 @@
   },
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.json",
-    "test": "npm run build && node --test test/unit.test.mjs",
+    "test": "npm run build && node --test test/unit.test.mjs test/pq.test.mjs",
     "test:live": "npm run build && node --test test/live.test.mjs",
     "test:tokens": "npm run build && node --test test/tokens.test.mjs",
     "release": "npm test && npm pack && npx -y esbuild@0.24.0 src/index.ts --bundle --format=esm --minify --target=es2020 --outfile=zooz-sdk-$npm_package_version.js"
   },
   "dependencies": {
-    "@noble/hashes": "^1.4.0"
+    "@noble/hashes": "^1.4.0",
+    "@noble/post-quantum": "^0.7.1"
   },
   "peerDependencies": {
-    "@polkadot/api": ">=14"
+    "@polkadot/api": ">=14",
+    "@polkadot/keyring": ">=13",
+    "@polkadot/util": ">=13",
+    "@polkadot/util-crypto": ">=13"
   },
   "peerDependenciesMeta": {
     "@polkadot/api": {
+      "optional": true
+    },
+    "@polkadot/keyring": {
+      "optional": true
+    },
+    "@polkadot/util": {
+      "optional": true
+    },
+    "@polkadot/util-crypto": {
       "optional": true
     }
   },
   "devDependencies": {
     "@polkadot/api": "^17.0.2",
+    "@polkadot/keyring": "^13.5.6",
+    "@polkadot/util": "^13.5.6",
+    "@polkadot/util-crypto": "^13.5.6",
     "@types/node": "^22.0.0",
     "typescript": "^5.5.0"
   },
