@@ -1,11 +1,13 @@
 use crate::{
 	commitment_of, mock::*, parse_totals, DecisionContent, DecisionInfo, DecisionRules, DecisionRulesOf,
-	Decisions, Electorate, Error, Event, LatestSnapshot, RecountOf, Reveal, SnapshotInfo, SnapshotProofs,
-	SnapshotTotals, Snapshots, TrustAction, TrustEdges, TrustNonces, VoteCount, VoteKind, VoteLog, Votes,
-	MERKLE_VERSION, Categories, CategoryInfo, CategoryKind, CategoryUse, TrustEdgeApp, TrustReceivedFor,
-	TrustReceivedIn, DEFAULT_CATEGORIES,
+	Decisions, Electorate, Error, Event, HybridRequired, LatestSnapshot, RecountOf, Reveal, SnapshotInfo,
+	SnapshotProofs, SnapshotTotals, Snapshots, TrustAction, TrustEdges, TrustNonces, UserProof, VoteCount,
+	VoteKind, VoteLog, Votes, MERKLE_VERSION, Categories, CategoryInfo, CategoryKind, CategoryUse,
+	TrustEdgeApp, TrustReceivedFor, TrustReceivedIn, DEFAULT_CATEGORIES, ML_DSA_65_PK_LEN,
 };
 use frame_support::{assert_noop, assert_ok, traits::Get, BoundedVec};
+use fips204::ml_dsa_65;
+use fips204::traits::{SerDes, Signer as MlDsaSigner};
 use sp_core::Pair;
 use sp_runtime::{AccountId32, DispatchError, MultiSignature};
 
@@ -43,16 +45,68 @@ fn register_legacy(id: [u8; 16], content_hash: [u8; 32]) {
 	);
 }
 
-fn signed_vote(seed: &str, decision: [u8; 16], commitment: [u8; 32], kind: VoteKind) -> (AccountId32, MultiSignature) {
+fn signed_vote(
+	seed: &str,
+	decision: [u8; 16],
+	commitment: [u8; 32],
+	kind: VoteKind,
+) -> (AccountId32, UserProof<MultiSignature>) {
 	let p = pair(seed);
 	let voter = account(&p);
 	let payload = Ledger::vote_payload(&decision, &voter, &commitment, kind);
-	(voter, MultiSignature::Sr25519(p.sign(&payload)))
+	(voter, UserProof::Classic(MultiSignature::Sr25519(p.sign(&payload))))
 }
 
 fn vote(seed: &str, decision: [u8; 16], commitment: [u8; 32]) -> sp_runtime::DispatchResult {
 	let (voter, sig) = signed_vote(seed, decision, commitment, VoteKind::Direct);
 	Ledger::record_vote(origin(), decision, voter, commitment, VoteKind::Direct, sig)
+}
+
+fn mldsa_keypair() -> (ml_dsa_65::PublicKey, ml_dsa_65::PrivateKey) {
+	ml_dsa_65::try_keygen().expect("ml-dsa keygen")
+}
+
+fn hybrid_vote(
+	seed: &str,
+	decision: [u8; 16],
+	commitment: [u8; 32],
+	kind: VoteKind,
+) -> (AccountId32, UserProof<MultiSignature>, [u8; ML_DSA_65_PK_LEN]) {
+	let p = pair(seed);
+	let voter = account(&p);
+	let (pk, sk) = mldsa_keypair();
+	let pk_bytes = pk.into_bytes();
+	let payload = Ledger::vote_payload_v2(&decision, &voter, &commitment, kind, &pk_bytes);
+	let mldsa_sig = sk.try_sign(&payload, &[]).expect("ml-dsa sign");
+	let proof = UserProof::Hybrid {
+		classic: MultiSignature::Sr25519(p.sign(&payload)),
+		mldsa_pk: pk_bytes.to_vec().try_into().expect("pk len"),
+		mldsa_sig: mldsa_sig.to_vec().try_into().expect("sig len"),
+	};
+	(voter, proof, pk_bytes)
+}
+
+fn hybrid_trust(
+	truster_seed: &str,
+	trusted: &AccountId32,
+	category: u32,
+	action: TrustAction,
+	nonce: u32,
+) -> (AccountId32, UserProof<MultiSignature>) {
+	let p = pair(truster_seed);
+	let truster = account(&p);
+	let (pk, sk) = mldsa_keypair();
+	let pk_bytes = pk.into_bytes();
+	let payload = Ledger::trust_payload_v2(&truster, trusted, category, action, nonce, &pk_bytes);
+	let mldsa_sig = sk.try_sign(&payload, &[]).expect("ml-dsa sign");
+	(
+		truster,
+		UserProof::Hybrid {
+			classic: MultiSignature::Sr25519(p.sign(&payload)),
+			mldsa_pk: pk_bytes.to_vec().try_into().expect("pk len"),
+			mldsa_sig: mldsa_sig.to_vec().try_into().expect("sig len"),
+		},
+	)
 }
 
 fn snapshot(id: [u8; 16], seq: u32, totals: &[u8], is_final: bool) -> sp_runtime::DispatchResult {
@@ -65,11 +119,11 @@ fn signed_trust(
 	category: u32,
 	action: TrustAction,
 	nonce: u32,
-) -> (AccountId32, MultiSignature) {
+) -> (AccountId32, UserProof<MultiSignature>) {
 	let p = pair(truster_seed);
 	let truster = account(&p);
 	let payload = Ledger::trust_payload(&truster, trusted, category, action, nonce);
-	(truster, MultiSignature::Sr25519(p.sign(&payload)))
+	(truster, UserProof::Classic(MultiSignature::Sr25519(p.sign(&payload))))
 }
 
 fn second_attester() -> AccountId32 {
@@ -701,7 +755,7 @@ fn trust_needs_a_registered_category_but_old_ones_can_be_revoked() {
 fn votes_use_the_reserved_lane_and_trusts_stay_normal() {
 	use frame_support::dispatch::{DispatchClass, GetDispatchInfo};
 	use sp_core::sr25519;
-	let sig = MultiSignature::Sr25519(sr25519::Signature::from_raw([1u8; 64]));
+	let sig = UserProof::Classic(MultiSignature::Sr25519(sr25519::Signature::from_raw([1u8; 64])));
 	let who = attester();
 	assert_eq!(
 		crate::Call::<Test>::record_vote {
@@ -772,5 +826,102 @@ fn one_edge_changes_once_per_hour_and_a_block_holds_thirty_two() {
 			Error::<Test>::QuotaExceeded
 		);
 		MaxTrustsPerBlock::set(32);
+	});
+}
+
+#[test]
+fn hybrid_vote_and_trust_accept_valid_proofs() {
+	new_test_ext().execute_with(|| {
+		register(D1);
+		let (voter, proof, _) = hybrid_vote("hv1", D1, [9; 32], VoteKind::Direct);
+		assert_ok!(Ledger::record_vote(origin(), D1, voter.clone(), [9; 32], VoteKind::Direct, proof));
+		assert!(Votes::<Test>::contains_key(D1, &voter));
+
+		let trusted = account(&pair("TrustedH"));
+		let (truster, proof) = hybrid_trust("CitizenH", &trusted, 21, TrustAction::Give, 0);
+		assert_ok!(Ledger::record_trust(origin(), truster, trusted, 21, TrustAction::Give, 0, proof));
+	});
+}
+
+#[test]
+fn hybrid_vote_rejects_bad_mldsa_or_sr25519_or_swapped_pk() {
+	new_test_ext().execute_with(|| {
+		register(D1);
+		let commitment = [9; 32];
+		let (voter, mut proof, _) = hybrid_vote("hv2", D1, commitment, VoteKind::Direct);
+		if let UserProof::Hybrid { mldsa_sig, .. } = &mut proof {
+			mldsa_sig.as_mut()[0] ^= 1;
+		}
+		assert_noop!(
+			Ledger::record_vote(origin(), D1, voter.clone(), commitment, VoteKind::Direct, proof),
+			Error::<Test>::BadVoterSignature
+		);
+
+		let (voter, mut proof, _) = hybrid_vote("hv3", D1, commitment, VoteKind::Direct);
+		if let UserProof::Hybrid { classic, .. } = &mut proof {
+			*classic = MultiSignature::Sr25519(sp_core::sr25519::Signature::from_raw([2u8; 64]));
+		}
+		assert_noop!(
+			Ledger::record_vote(origin(), D1, voter.clone(), commitment, VoteKind::Direct, proof),
+			Error::<Test>::BadVoterSignature
+		);
+
+		// Replace mldsa_pk without resigning → sr25519 binding (hash of pk) fails.
+		let (voter, mut proof, _) = hybrid_vote("hv4", D1, commitment, VoteKind::Direct);
+		let (other_pk, _) = mldsa_keypair();
+		if let UserProof::Hybrid { mldsa_pk, .. } = &mut proof {
+			*mldsa_pk = other_pk.into_bytes().to_vec().try_into().expect("pk len");
+		}
+		assert_noop!(
+			Ledger::record_vote(origin(), D1, voter, commitment, VoteKind::Direct, proof),
+			Error::<Test>::BadVoterSignature
+		);
+	});
+}
+
+#[test]
+fn classic_refused_when_hybrid_required_hybrid_still_ok_and_double_vote_blocked() {
+	new_test_ext().execute_with(|| {
+		register(D1);
+		assert!(!HybridRequired::<Test>::get());
+		assert_ok!(Ledger::set_hybrid_required(RuntimeOrigin::root(), true));
+		assert!(HybridRequired::<Test>::get());
+
+		let (voter, classic) = signed_vote("classic1", D1, [1; 32], VoteKind::Direct);
+		assert_noop!(
+			Ledger::record_vote(origin(), D1, voter, [1; 32], VoteKind::Direct, classic),
+			Error::<Test>::HybridRequired
+		);
+
+		let (voter, proof, _) = hybrid_vote("hyb1", D1, [2; 32], VoteKind::Direct);
+		assert_ok!(Ledger::record_vote(origin(), D1, voter.clone(), [2; 32], VoteKind::Direct, proof));
+
+		let (_, proof2, _) = hybrid_vote("hyb1", D1, [3; 32], VoteKind::Direct);
+		assert_noop!(
+			Ledger::record_vote(origin(), D1, voter, [3; 32], VoteKind::Direct, proof2),
+			Error::<Test>::AlreadyVoted
+		);
+
+		let trusted = account(&pair("TReq"));
+		let (truster, classic_t) = signed_trust("CitizenReq", &trusted, 21, TrustAction::Give, 0);
+		assert_noop!(
+			Ledger::record_trust(origin(), truster, trusted, 21, TrustAction::Give, 0, classic_t),
+			Error::<Test>::HybridRequired
+		);
+	});
+}
+
+#[test]
+fn hybrid_trust_rejects_bad_mldsa() {
+	new_test_ext().execute_with(|| {
+		let trusted = account(&pair("TrustedBad"));
+		let (truster, mut proof) = hybrid_trust("CitizenBad", &trusted, 21, TrustAction::Give, 0);
+		if let UserProof::Hybrid { mldsa_sig, .. } = &mut proof {
+			mldsa_sig.as_mut()[10] ^= 0xff;
+		}
+		assert_noop!(
+			Ledger::record_trust(origin(), truster, trusted, 21, TrustAction::Give, 0, proof),
+			Error::<Test>::BadTrusterSignature
+		);
 	});
 }

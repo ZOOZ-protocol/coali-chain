@@ -92,6 +92,8 @@ sp-version = { git = "https://github.com/paritytech/polkadot-sdk.git", tag = "po
 substrate-build-script-utils = { git = "https://github.com/paritytech/polkadot-sdk.git", tag = "polkadot-stable2606-3", default-features = false }
 substrate-frame-rpc-system = { git = "https://github.com/paritytech/polkadot-sdk.git", tag = "polkadot-stable2606-3", default-features = false }
 substrate-wasm-builder = { git = "https://github.com/paritytech/polkadot-sdk.git", tag = "polkadot-stable2606-3", default-features = false }
+# PoC only (feature `pq-poc` on coali-runtime). Not wired into ledger/testnet.
+fips204 = { version = "0.5.0", default-features = false, features = ["ml-dsa-65"] }
 
 [profile.release]
 opt-level = 3

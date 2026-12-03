@@ -101,10 +101,32 @@ fn blake2_256(data: &[u8]) -> Hash32 {
 
 pub const VOTE_CONTEXT: &[u8] = b"coali/vote/v1";
 pub const TRUST_CONTEXT: &[u8] = b"coali/trust/v1";
+/// Hybrid vote context: same vote fields as v1, plus `blake2_256(mldsa_pk)`.
+pub const VOTE_CONTEXT_V2: &[u8] = b"coali/vote/v2";
+/// Hybrid trust context: same trust fields as v1, plus `blake2_256(mldsa_pk)`.
+pub const TRUST_CONTEXT_V2: &[u8] = b"coali/trust/v2";
 pub const VOTE_LOG_CONTEXT: &[u8] = b"coali/votelog/v1";
 /// Merkle scheme of snapshots published from runtime 204: leaf = blake2(0x00 ‖ voter ‖
 /// commitment), node = blake2(0x01 ‖ left ‖ right). Older snapshots used version 1 (no prefix).
 pub const MERKLE_VERSION: u8 = 2;
+
+/// ML-DSA-65 (FIPS 204) public key size.
+pub const ML_DSA_65_PK_LEN: usize = fips204::ml_dsa_65::PK_LEN;
+/// ML-DSA-65 (FIPS 204) signature size.
+pub const ML_DSA_65_SIG_LEN: usize = fips204::ml_dsa_65::SIG_LEN;
+
+/// Verify an ML-DSA-65 signature over `message` (empty NIST context).
+pub fn verify_ml_dsa_65(
+	pk_bytes: &[u8; ML_DSA_65_PK_LEN],
+	sig: &[u8; ML_DSA_65_SIG_LEN],
+	message: &[u8],
+) -> bool {
+	use fips204::traits::{SerDes, Verifier};
+	let Ok(pk) = fips204::ml_dsa_65::PublicKey::try_from_bytes(*pk_bytes) else {
+		return false;
+	};
+	pk.verify(message, sig, &[])
+}
 
 /// Trust an account receives, read by the proof-of-trust validator selection.
 pub trait TrustScore<AccountId> {
@@ -284,6 +306,27 @@ pub mod pallet {
 	pub enum TrustAction {
 		Give,
 		Revoke,
+	}
+
+	/// ML-DSA-65 public key bytes (heap-backed so `RuntimeCall` stays under 1 KiB).
+	pub type MlDsa65Public = BoundedVec<u8, ConstU32<{ ML_DSA_65_PK_LEN as u32 }>>;
+	/// ML-DSA-65 signature bytes.
+	pub type MlDsa65Signature = BoundedVec<u8, ConstU32<{ ML_DSA_65_SIG_LEN as u32 }>>;
+
+	/// Voter / truster proof for ledger calls.
+	///
+	/// - `Classic`: legacy sr25519 (or `MultiSignature`) over the v1 payload.
+	/// - `Hybrid`: sr25519 + ML-DSA-65 over the same v2 payload (fields + `blake2_256(mldsa_pk)`).
+	#[derive(
+		Encode, Decode, DecodeWithMemTracking, Clone, PartialEq, Eq, Debug, TypeInfo, MaxEncodedLen,
+	)]
+	pub enum UserProof<ClassicSig> {
+		Classic(ClassicSig),
+		Hybrid {
+			classic: ClassicSig,
+			mldsa_pk: MlDsa65Public,
+			mldsa_sig: MlDsa65Signature,
+		},
 	}
 
 	#[derive(Encode, Decode, Clone, PartialEq, Eq, Debug, TypeInfo, MaxEncodedLen)]
@@ -615,6 +658,11 @@ pub mod pallet {
 		OptionQuery,
 	>;
 
+	/// When true, `record_vote` / `record_trust` require a hybrid proof. Default: false (classic
+	/// sr25519 still accepted). Set by root via `set_hybrid_required`.
+	#[pallet::storage]
+	pub type HybridRequired<T: Config> = StorageValue<_, bool, ValueQuery>;
+
 	#[pallet::genesis_config]
 	#[derive(frame_support::DefaultNoBound)]
 	pub struct GenesisConfig<T: Config> {
@@ -673,6 +721,8 @@ pub mod pallet {
 		/// Every vote revealed: the chain's count, compared with the final totals.
 		ResultRecounted { decision_id: DecisionId, votes: u32, matches: bool },
 		CategorySet { id: u32, kind: CategoryKind, domain: Option<u32> },
+		/// Root toggled whether hybrid (sr25519 + ML-DSA-65) proofs are mandatory.
+		HybridRequiredSet { required: bool },
 	}
 
 	#[pallet::error]
@@ -737,6 +787,8 @@ pub mod pallet {
 		QuotaExceeded,
 		/// This edge (truster, trusted, category) already changed during `TrustChangePeriod`.
 		TooSoon,
+		/// Classic (sr25519-only) proof refused while hybrid proofs are mandatory.
+		HybridRequired,
 	}
 
 	#[pallet::call]
@@ -808,7 +860,7 @@ pub mod pallet {
 			voter: T::AccountId,
 			commitment: Hash32,
 			kind: VoteKind,
-			voter_signature: T::Signature,
+			voter_signature: UserProof<T::Signature>,
 		) -> DispatchResult {
 			let attester = Self::ensure_attester(origin)?;
 			let decision = Decisions::<T>::get(decision_id).ok_or(Error::<T>::UnknownDecision)?;
@@ -823,8 +875,7 @@ pub mod pallet {
 				ensure!(Self::now() <= ends_at.saturating_add(T::VoteGrace::get()), Error::<T>::VotingEnded);
 			}
 
-			let payload = Self::vote_payload(&decision_id, &voter, &commitment, kind);
-			ensure!(voter_signature.verify(&payload[..], &voter), Error::<T>::BadVoterSignature);
+			Self::verify_vote_proof(&decision_id, &voter, &commitment, kind, &voter_signature)?;
 
 			if let Some(log) = VoteLog::<T>::get(decision_id) {
 				VoteLog::<T>::insert(decision_id, Self::next_vote_log(&log, &voter, &commitment, kind));
@@ -840,7 +891,7 @@ pub mod pallet {
 		}
 
 		#[pallet::call_index(4)]
-		#[pallet::weight(T::WeightInfo::record_trust().saturating_add(T::DbWeight::get().reads_writes(6, 6)))]
+		#[pallet::weight(T::WeightInfo::record_trust())]
 		pub fn record_trust(
 			origin: OriginFor<T>,
 			truster: T::AccountId,
@@ -848,14 +899,13 @@ pub mod pallet {
 			category: u32,
 			action: TrustAction,
 			nonce: u32,
-			truster_signature: T::Signature,
+			truster_signature: UserProof<T::Signature>,
 		) -> DispatchResult {
 			let app = Self::ensure_attester(origin)?;
 			ensure!(truster != trusted, Error::<T>::SelfTrust);
 			ensure!(TrustNonces::<T>::get(&truster) == nonce, Error::<T>::BadTrustNonce);
 
-			let payload = Self::trust_payload(&truster, &trusted, category, action, nonce);
-			ensure!(truster_signature.verify(&payload[..], &truster), Error::<T>::BadTrusterSignature);
+			Self::verify_trust_proof(&truster, &trusted, category, action, nonce, &truster_signature)?;
 
 			let key = (truster.clone(), trusted.clone(), category);
 			match action {
@@ -1137,11 +1187,82 @@ pub mod pallet {
 			Self::deposit_event(Event::CategorySet { id, kind, domain });
 			Ok(())
 		}
+
+		/// When `required` is true, classic (sr25519-only) vote/trust proofs are refused.
+		/// Default is false. Root only.
+		#[pallet::call_index(13)]
+		#[pallet::weight(
+			T::DbWeight::get().reads_writes(0, 1).saturating_add(Weight::from_parts(10_000_000, 0))
+		)]
+		pub fn set_hybrid_required(origin: OriginFor<T>, required: bool) -> DispatchResult {
+			T::AdminOrigin::ensure_origin(origin)?;
+			HybridRequired::<T>::put(required);
+			Self::deposit_event(Event::HybridRequiredSet { required });
+			Ok(())
+		}
 	}
 
 	impl<T: Config> Pallet<T> {
 		pub(crate) fn now() -> u64 {
 			T::Time::now().as_millis().min(u64::MAX as u128) as u64
+		}
+
+		fn verify_vote_proof(
+			decision_id: &DecisionId,
+			voter: &T::AccountId,
+			commitment: &Hash32,
+			kind: VoteKind,
+			proof: &UserProof<T::Signature>,
+		) -> DispatchResult {
+			match proof {
+				UserProof::Classic(sig) => {
+					ensure!(!HybridRequired::<T>::get(), Error::<T>::HybridRequired);
+					let payload = Self::vote_payload(decision_id, voter, commitment, kind);
+					ensure!(sig.verify(&payload[..], voter), Error::<T>::BadVoterSignature);
+				},
+				UserProof::Hybrid { classic, mldsa_pk, mldsa_sig } => {
+					let pk = Self::mldsa_pk_array(mldsa_pk).ok_or(Error::<T>::BadVoterSignature)?;
+					let sig = Self::mldsa_sig_array(mldsa_sig).ok_or(Error::<T>::BadVoterSignature)?;
+					let payload = Self::vote_payload_v2(decision_id, voter, commitment, kind, &pk);
+					ensure!(classic.verify(&payload[..], voter), Error::<T>::BadVoterSignature);
+					ensure!(verify_ml_dsa_65(&pk, &sig, &payload), Error::<T>::BadVoterSignature);
+				},
+			}
+			Ok(())
+		}
+
+		fn verify_trust_proof(
+			truster: &T::AccountId,
+			trusted: &T::AccountId,
+			category: u32,
+			action: TrustAction,
+			nonce: u32,
+			proof: &UserProof<T::Signature>,
+		) -> DispatchResult {
+			match proof {
+				UserProof::Classic(sig) => {
+					ensure!(!HybridRequired::<T>::get(), Error::<T>::HybridRequired);
+					let payload = Self::trust_payload(truster, trusted, category, action, nonce);
+					ensure!(sig.verify(&payload[..], truster), Error::<T>::BadTrusterSignature);
+				},
+				UserProof::Hybrid { classic, mldsa_pk, mldsa_sig } => {
+					let pk = Self::mldsa_pk_array(mldsa_pk).ok_or(Error::<T>::BadTrusterSignature)?;
+					let sig = Self::mldsa_sig_array(mldsa_sig).ok_or(Error::<T>::BadTrusterSignature)?;
+					let payload =
+						Self::trust_payload_v2(truster, trusted, category, action, nonce, &pk);
+					ensure!(classic.verify(&payload[..], truster), Error::<T>::BadTrusterSignature);
+					ensure!(verify_ml_dsa_65(&pk, &sig, &payload), Error::<T>::BadTrusterSignature);
+				},
+			}
+			Ok(())
+		}
+
+		fn mldsa_pk_array(pk: &MlDsa65Public) -> Option<[u8; ML_DSA_65_PK_LEN]> {
+			pk.as_slice().try_into().ok()
+		}
+
+		fn mldsa_sig_array(sig: &MlDsa65Signature) -> Option<[u8; ML_DSA_65_SIG_LEN]> {
+			sig.as_slice().try_into().ok()
 		}
 
 		/// Refuses when this attester, or the block, is over the trust quota, or when this edge
@@ -1171,9 +1292,9 @@ pub mod pallet {
 			Ok(())
 		}
 
-		/// Weight charged for `record_trust`, including the quota storage.
+		/// Weight charged for `record_trust` (includes quota / change-period storage).
 		fn trust_call_weight() -> frame_support::weights::Weight {
-			T::WeightInfo::record_trust().saturating_add(T::DbWeight::get().reads_writes(6, 6))
+			T::WeightInfo::record_trust()
 		}
 
 		fn check_rules(attester: &T::AccountId, ends_at: u64, max_voters: u32) -> DispatchResult {
@@ -1223,7 +1344,7 @@ pub mod pallet {
 			*n = n.map(|v| v.saturating_sub(1)).filter(|v| *v > 0);
 		}
 
-		/// Bytes the voter key signs for `record_vote`.
+		/// Bytes the voter key signs for classic `record_vote` (v1).
 		pub fn vote_payload(
 			decision_id: &DecisionId,
 			voter: &T::AccountId,
@@ -1233,7 +1354,28 @@ pub mod pallet {
 			(VOTE_CONTEXT, T::ChainTag::get(), decision_id, voter, commitment, kind).encode()
 		}
 
-		/// Bytes the truster key signs for `record_trust`.
+		/// Bytes both classic and ML-DSA keys sign for hybrid `record_vote` (v2).
+		/// Same vote fields as v1, plus `blake2_256(mldsa_pk)` so the sr25519 key binds the PQ key.
+		pub fn vote_payload_v2(
+			decision_id: &DecisionId,
+			voter: &T::AccountId,
+			commitment: &Hash32,
+			kind: VoteKind,
+			mldsa_pk: &[u8; ML_DSA_65_PK_LEN],
+		) -> Vec<u8> {
+			(
+				VOTE_CONTEXT_V2,
+				T::ChainTag::get(),
+				decision_id,
+				voter,
+				commitment,
+				kind,
+				blake2_256(mldsa_pk),
+			)
+				.encode()
+		}
+
+		/// Bytes the truster key signs for classic `record_trust` (v1).
 		pub fn trust_payload(
 			truster: &T::AccountId,
 			trusted: &T::AccountId,
@@ -1242,6 +1384,28 @@ pub mod pallet {
 			nonce: u32,
 		) -> Vec<u8> {
 			(TRUST_CONTEXT, T::ChainTag::get(), truster, trusted, category, action, nonce).encode()
+		}
+
+		/// Bytes both classic and ML-DSA keys sign for hybrid `record_trust` (v2).
+		pub fn trust_payload_v2(
+			truster: &T::AccountId,
+			trusted: &T::AccountId,
+			category: u32,
+			action: TrustAction,
+			nonce: u32,
+			mldsa_pk: &[u8; ML_DSA_65_PK_LEN],
+		) -> Vec<u8> {
+			(
+				TRUST_CONTEXT_V2,
+				T::ChainTag::get(),
+				truster,
+				trusted,
+				category,
+				action,
+				nonce,
+				blake2_256(mldsa_pk),
+			)
+				.encode()
 		}
 
 		/// Next value of a decision's vote log.

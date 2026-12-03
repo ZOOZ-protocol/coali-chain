@@ -16,7 +16,7 @@ use coali_runtime::{
 	RuntimeGenesisConfig, RuntimeOrigin, Sudo, System, TransactionPayment, ZoozEconomy, UNIT,
 };
 use frame_support::{assert_noop, assert_ok, dispatch::GetDispatchInfo, BoundedVec};
-use pallet_coali_ledger::{DecisionId, TrustAction, VoteCount, VoteKind};
+use pallet_coali_ledger::{DecisionId, TrustAction, UserProof, VoteCount, VoteKind};
 use pallet_zooz_economy::Bucket;
 use sp_core::{sr25519, Pair};
 use sp_io::hashing::blake2_256;
@@ -112,6 +112,12 @@ fn set_time(ms: u64) {
 	pallet_timestamp::Now::<Runtime>::put(ms);
 }
 
+/// Runtime 209 caps trusts per attester per block; tests that record many trusts must rotate blocks.
+fn bump_trust_block() {
+	System::set_block_number(System::block_number() + 1);
+}
+
+
 fn as_attester() -> RuntimeOrigin {
 	RuntimeOrigin::signed(attester())
 }
@@ -134,7 +140,7 @@ fn snapshot(origin: RuntimeOrigin, id: DecisionId, seq: u32, totals: &[u8], is_f
 
 fn vote_as(origin: RuntimeOrigin, id: DecisionId, voter: &sr25519::Pair, c: [u8; 32]) -> DispatchResult {
 	let who = acc(voter);
-	let sig = MultiSignature::Sr25519(voter.sign(&CoaliLedger::vote_payload(&id, &who, &c, VoteKind::Direct)));
+	let sig = UserProof::Classic(MultiSignature::Sr25519(voter.sign(&CoaliLedger::vote_payload(&id, &who, &c, VoteKind::Direct))));
 	CoaliLedger::record_vote(origin, id, who, c, VoteKind::Direct, sig)
 }
 
@@ -146,7 +152,7 @@ fn trust_as(origin: RuntimeOrigin, truster: &sr25519::Pair, trusted: &AccountId,
 	let who = acc(truster);
 	let nonce = pallet_coali_ledger::TrustNonces::<Runtime>::get(&who);
 	let payload = CoaliLedger::trust_payload(&who, trusted, category, TrustAction::Give, nonce);
-	let sig = MultiSignature::Sr25519(truster.sign(&payload));
+	let sig = UserProof::Classic(MultiSignature::Sr25519(truster.sign(&payload)));
 	CoaliLedger::record_trust(origin, who, trusted.clone(), category, TrustAction::Give, nonce, sig)
 }
 
@@ -208,7 +214,7 @@ fn record_vote_call() -> RuntimeCall {
 		voter: named("v"),
 		commitment: [0; 32],
 		kind: VoteKind::Direct,
-		voter_signature: MultiSignature::Sr25519(sr25519::Signature::from_raw([0; 64])),
+		voter_signature: UserProof::Classic(MultiSignature::Sr25519(sr25519::Signature::from_raw([0; 64]))),
 	})
 }
 
@@ -262,7 +268,7 @@ mod blocked {
 			let victim = acc(&voter_key("victim", DECISION_UUID));
 			let forger = key("//forger");
 			let c = commitment(DECISION_UUID, "yes", "00");
-			let sig = MultiSignature::Sr25519(forger.sign(&CoaliLedger::vote_payload(&D, &victim, &c, VoteKind::Direct)));
+			let sig = UserProof::Classic(MultiSignature::Sr25519(forger.sign(&CoaliLedger::vote_payload(&D, &victim, &c, VoteKind::Direct))));
 			assert_noop!(
 				CoaliLedger::record_vote(as_attester(), D, victim, c, VoteKind::Direct, sig),
 				L::<Runtime>::BadVoterSignature
@@ -278,7 +284,7 @@ mod blocked {
 			let v = voter_key("u1", DECISION_UUID);
 			let who = acc(&v);
 			let c = commitment(DECISION_UUID, "yes", "00");
-			let sig = MultiSignature::Sr25519(v.sign(&CoaliLedger::vote_payload(&D, &who, &c, VoteKind::Direct)));
+			let sig = UserProof::Classic(MultiSignature::Sr25519(v.sign(&CoaliLedger::vote_payload(&D, &who, &c, VoteKind::Direct))));
 
 			assert_noop!(
 				CoaliLedger::record_vote(as_attester(), D2, who.clone(), c, VoteKind::Direct, sig.clone()),
@@ -289,7 +295,7 @@ mod blocked {
 				L::<Runtime>::BadVoterSignature
 			);
 			let other_net = (pallet_coali_ledger::VOTE_CONTEXT, *b"coali-99", D, who.clone(), c, VoteKind::Direct).encode();
-			let sig = MultiSignature::Sr25519(v.sign(&other_net));
+			let sig = UserProof::Classic(MultiSignature::Sr25519(v.sign(&other_net)));
 			assert_noop!(
 				CoaliLedger::record_vote(as_attester(), D, who, c, VoteKind::Direct, sig),
 				L::<Runtime>::BadVoterSignature
@@ -314,13 +320,13 @@ mod blocked {
 			let who = acc(&g);
 			let trusted = trust_address("u2");
 			let payload = CoaliLedger::trust_payload(&who, &trusted, 21, TrustAction::Give, 0);
-			let sig = MultiSignature::Sr25519(g.sign(&payload));
+			let sig = UserProof::Classic(MultiSignature::Sr25519(g.sign(&payload)));
 			assert_ok!(CoaliLedger::record_trust(as_attester(), who.clone(), trusted.clone(), 21, TrustAction::Give, 0, sig.clone()));
 			set_time(START_MS + 3_600_000 + 1);
 			let revoke = CoaliLedger::trust_payload(&who, &trusted, 21, TrustAction::Revoke, 1);
 			assert_ok!(CoaliLedger::record_trust(
 				as_attester(), who.clone(), trusted.clone(), 21, TrustAction::Revoke, 1,
-				MultiSignature::Sr25519(g.sign(&revoke))
+				UserProof::Classic(MultiSignature::Sr25519(g.sign(&revoke)))
 			));
 			assert_noop!(
 				CoaliLedger::record_trust(as_attester(), who.clone(), trusted.clone(), 21, TrustAction::Give, 0, sig.clone()),
@@ -347,7 +353,10 @@ mod blocked {
 			let g = give_key("u1", "u2");
 			let target = trust_address("u2");
 			assert_ok!(ProofOfTrust::attest_identity(as_attester(), acc(&g), true));
-			for (cat, _, _) in pallet_coali_ledger::DEFAULT_CATEGORIES {
+			for (i, (cat, _, _)) in pallet_coali_ledger::DEFAULT_CATEGORIES.iter().enumerate() {
+				if i > 0 && i % 30 == 0 {
+					bump_trust_block();
+				}
 				assert_ok!(trust(&g, &target, *cat));
 			}
 			// Made-up categories cannot multiply trust edges (runtime 208).
@@ -546,10 +555,14 @@ mod blocked {
 
 			// Plain Sybil keys: no verification, no weight.
 			let mut evil = Vec::new();
+			bump_trust_block(); // after the 3 verified trusts above
 			for i in 0..28 {
 				let person = format!("fake-person-{i}");
 				let validator = named(&format!("evil-validator-{i}"));
 				register_candidate(as_attester(), &person, &validator);
+				if i > 0 && i % 7 == 0 {
+					bump_trust_block(); // 7 people × 4 trusts < MaxTrustsPerBlock (32)
+				}
 				for t in 0..4 {
 					assert_ok!(trust(&key(&format!("//sybil-{i}-{t}")), &trust_address(&person), 21));
 				}

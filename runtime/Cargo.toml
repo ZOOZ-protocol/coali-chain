@@ -71,14 +71,21 @@ pallet-zooz-economy = { workspace = true }
 pallet-session = { workspace = true, features = ["historical"] }
 pallet-authorship = { workspace = true }
 
+# Optional ML-DSA-65 PoC (feature `pq-poc`). Never enabled by default.
+fips204 = { workspace = true, optional = true }
+
 [build-dependencies]
 substrate-wasm-builder = { optional = true, workspace = true, default-features = true }
 
 [dev-dependencies]
 sp-io = { workspace = true, default-features = true }
+# Keygen/sign for PoC tests (OS RNG). Runtime WASM path keeps fips204 without RNG.
+fips204 = { workspace = true, features = ["default-rng", "ml-dsa-65"] }
 
 [features]
 default = ["std"]
+# Isolated ML-DSA-65 PoC: verify helper + tests. Does not change ledger or default WASM.
+pq-poc = ["dep:fips204"]
 std = [
 	"codec/std",
 	"frame-benchmarking?/std",
@@ -125,6 +132,7 @@ std = [
 	"sp-transaction-pool/std",
 	"sp-version/std",
 	"substrate-wasm-builder",
+	"fips204?/default-rng",
 ]
 runtime-benchmarks = [
 	"frame-benchmarking/runtime-benchmarks",

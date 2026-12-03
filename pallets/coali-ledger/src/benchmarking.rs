@@ -43,6 +43,96 @@ where
 	sp_io::crypto::sr25519_sign(KEY, public, msg).expect("key in keystore").into()
 }
 
+/// Deterministic RNG for ML-DSA keygen/sign inside WASM benchmarks (no `getrandom`).
+struct BenchRng {
+	seed: [u8; 32],
+	ctr: u64,
+}
+
+impl BenchRng {
+	fn new(seed: [u8; 32]) -> Self {
+		Self { seed, ctr: 0 }
+	}
+}
+
+impl rand_core::RngCore for BenchRng {
+	fn next_u32(&mut self) -> u32 {
+		let mut b = [0u8; 4];
+		self.fill_bytes(&mut b);
+		u32::from_le_bytes(b)
+	}
+	fn next_u64(&mut self) -> u64 {
+		let mut b = [0u8; 8];
+		self.fill_bytes(&mut b);
+		u64::from_le_bytes(b)
+	}
+	fn fill_bytes(&mut self, dest: &mut [u8]) {
+		for b in dest.iter_mut() {
+			let i = (self.ctr as usize) % 32;
+			*b = self.seed[i] ^ (self.ctr as u8).wrapping_mul(31);
+			self.ctr = self.ctr.wrapping_add(1);
+		}
+	}
+	fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
+		self.fill_bytes(dest);
+		Ok(())
+	}
+}
+
+impl rand_core::CryptoRng for BenchRng {}
+
+fn mldsa_hybrid<T: Config>(
+	public: &sr25519::Public,
+	payload: &[u8],
+	mldsa_pk: [u8; ML_DSA_65_PK_LEN],
+	mldsa_sig: [u8; ML_DSA_65_SIG_LEN],
+) -> UserProof<T::Signature>
+where
+	T::Signature: From<sr25519::Signature>,
+{
+	UserProof::Hybrid {
+		classic: sign::<T>(public, payload),
+		mldsa_pk: mldsa_pk.to_vec().try_into().expect("pk len"),
+		mldsa_sig: mldsa_sig.to_vec().try_into().expect("sig len"),
+	}
+}
+
+fn hybrid_vote_proof<T: Config>(
+	public: &sr25519::Public,
+	voter: &T::AccountId,
+	commitment: &Hash32,
+) -> UserProof<T::Signature>
+where
+	T::Signature: From<sr25519::Signature>,
+{
+	use fips204::traits::{KeyGen, SerDes, Signer as MlDsaSigner};
+	let mut rng = BenchRng::new([7u8; 32]);
+	let (pk, sk) = fips204::ml_dsa_65::KG::try_keygen_with_rng(&mut rng).expect("ml-dsa keygen");
+	let mldsa_pk = pk.into_bytes();
+	let payload =
+		Pallet::<T>::vote_payload_v2(&[1; 16], voter, commitment, VoteKind::Direct, &mldsa_pk);
+	let mldsa_sig = sk.try_sign_with_rng(&mut rng, &payload, &[]).expect("ml-dsa sign");
+	mldsa_hybrid::<T>(public, &payload, mldsa_pk, mldsa_sig)
+}
+
+fn hybrid_trust_proof<T: Config>(
+	public: &sr25519::Public,
+	truster: &T::AccountId,
+	trusted: &T::AccountId,
+) -> UserProof<T::Signature>
+where
+	T::Signature: From<sr25519::Signature>,
+{
+	use fips204::traits::{KeyGen, SerDes, Signer as MlDsaSigner};
+	let mut rng = BenchRng::new([9u8; 32]);
+	let (pk, sk) = fips204::ml_dsa_65::KG::try_keygen_with_rng(&mut rng).expect("ml-dsa keygen");
+	let mldsa_pk = pk.into_bytes();
+	let payload =
+		Pallet::<T>::trust_payload_v2(truster, trusted, 1, TrustAction::Give, 0, &mldsa_pk);
+	let mldsa_sig = sk.try_sign_with_rng(&mut rng, &payload, &[]).expect("ml-dsa sign");
+	mldsa_hybrid::<T>(public, &payload, mldsa_pk, mldsa_sig)
+}
+
 fn content(len: u32) -> BoundedVec<u8, MaxContentLen> {
 	vec![b'a'; len as usize].try_into().expect("within MaxContentLen")
 }
@@ -82,7 +172,7 @@ mod benchmarks {
 		register::<T>(&who, [1; 16]);
 		let (public, voter) = key::<T>();
 		let commitment = [7u8; 32];
-		let sig = sign::<T>(&public, &Pallet::<T>::vote_payload(&[1; 16], &voter, &commitment, VoteKind::Direct));
+		let sig = hybrid_vote_proof::<T>(&public, &voter, &commitment);
 		#[extrinsic_call]
 		_(RawOrigin::Signed(who), [1; 16], voter.clone(), commitment, VoteKind::Direct, sig);
 		assert!(Votes::<T>::contains_key([1; 16], &voter));
@@ -93,7 +183,7 @@ mod benchmarks {
 		let who = attester::<T>();
 		let (public, truster) = key::<T>();
 		let trusted: T::AccountId = account("trusted", 0, 0);
-		let sig = sign::<T>(&public, &Pallet::<T>::trust_payload(&truster, &trusted, 1, TrustAction::Give, 0));
+		let sig = hybrid_trust_proof::<T>(&public, &truster, &trusted);
 		#[extrinsic_call]
 		_(RawOrigin::Signed(who), truster.clone(), trusted.clone(), 1, TrustAction::Give, 0, sig);
 		assert_eq!(TrustReceived::<T>::get(&trusted), 1);

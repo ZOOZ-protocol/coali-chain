@@ -7,6 +7,8 @@ pub mod apis;
 #[cfg(feature = "runtime-benchmarks")]
 mod benchmarks;
 pub mod configs;
+#[cfg(feature = "pq-poc")]
+pub mod pq_poc;
 
 extern crate alloc;
 use alloc::vec::Vec;
@@ -69,11 +71,11 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	//   `spec_version`, and `authoring_version` are the same between Wasm and native.
 	// This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
 	//   the compatible custom types.
-	spec_version: 209,
+	spec_version: 210,
 	impl_version: 1,
 	apis: apis::RUNTIME_API_VERSIONS,
-	// 2: coali-ledger register_decision and publish_snapshot take new arguments.
-	transaction_version: 2,
+	// 3: coali-ledger record_vote/record_trust take UserProof (classic | hybrid ML-DSA-65).
+	transaction_version: 3,
 	system_version: 1,
 };
 

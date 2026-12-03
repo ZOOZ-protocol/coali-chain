@@ -114,10 +114,11 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `CoaliLedger::VoteLog` (`max_values`: None, `max_size`: Some(64), added: 2539, mode: `MaxEncodedLen`)
 	fn record_vote() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `473`
+		//  Measured:  `990`
 		//  Estimated: `3582`
-		// Minimum execution time: 65_000_000 picoseconds.
-		Weight::from_parts(77_000_000, 3582)
+		// Minimum execution time: 255_000_000 picoseconds.
+		// Hybrid (sr25519 + ML-DSA-65); wasmtime compiled, 2026-12-03.
+		Weight::from_parts(276_000_000, 3582)
 			.saturating_add(T::DbWeight::get().reads(7_u64))
 			.saturating_add(T::DbWeight::get().writes(3_u64))
 	}
@@ -125,8 +126,22 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `CoaliLedger::Attesters` (`max_values`: None, `max_size`: Some(48), added: 2523, mode: `MaxEncodedLen`)
 	/// Storage: `CoaliLedger::TrustNonces` (r:1 w:1)
 	/// Proof: `CoaliLedger::TrustNonces` (`max_values`: None, `max_size`: Some(52), added: 2527, mode: `MaxEncodedLen`)
+	/// Storage: `CoaliLedger::Categories` (r:1 w:0)
+	/// Proof: `CoaliLedger::Categories` (`max_values`: None, `max_size`: Some(51), added: 2526, mode: `MaxEncodedLen`)
 	/// Storage: `CoaliLedger::TrustEdges` (r:1 w:1)
 	/// Proof: `CoaliLedger::TrustEdges` (`max_values`: None, `max_size`: Some(112), added: 2587, mode: `MaxEncodedLen`)
+	/// Storage: `Timestamp::Now` (r:1 w:0)
+	/// Proof: `Timestamp::Now` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
+	/// Storage: `CoaliLedger::TrustChangedAt` (r:1 w:1)
+	/// Proof: `CoaliLedger::TrustChangedAt` (`max_values`: None, `max_size`: Some(116), added: 2591, mode: `MaxEncodedLen`)
+	/// Storage: `CoaliLedger::TrustsByAttesterInBlock` (r:1 w:1)
+	/// Proof: `CoaliLedger::TrustsByAttesterInBlock` (`max_values`: None, `max_size`: Some(56), added: 2531, mode: `MaxEncodedLen`)
+	/// Storage: `CoaliLedger::TrustWeightInBlock` (r:1 w:1)
+	/// Proof: `CoaliLedger::TrustWeightInBlock` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
+	/// Storage: `CoaliLedger::CategoryUse` (r:1 w:1)
+	/// Proof: `CoaliLedger::CategoryUse` (`max_values`: None, `max_size`: Some(16), added: 2491, mode: `MaxEncodedLen`)
+	/// Storage: `CoaliLedger::TrustReceivedIn` (r:1 w:1)
+	/// Proof: `CoaliLedger::TrustReceivedIn` (`max_values`: None, `max_size`: Some(64), added: 2539, mode: `MaxEncodedLen`)
 	/// Storage: `CoaliLedger::TrustPairs` (r:1 w:1)
 	/// Proof: `CoaliLedger::TrustPairs` (`max_values`: None, `max_size`: Some(100), added: 2575, mode: `MaxEncodedLen`)
 	/// Storage: `CoaliLedger::TrustReceived` (r:1 w:1)
@@ -135,12 +150,13 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Proof: `ProofOfTrust::Verified` (`max_values`: None, `max_size`: Some(80), added: 2555, mode: `MaxEncodedLen`)
 	fn record_trust() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `283`
-		//  Estimated: `3577`
-		// Minimum execution time: 60_000_000 picoseconds.
-		Weight::from_parts(64_000_000, 3577)
-			.saturating_add(T::DbWeight::get().reads(6_u64))
-			.saturating_add(T::DbWeight::get().writes(4_u64))
+		//  Measured:  `854`
+		//  Estimated: `3581`
+		// Minimum execution time: 285_000_000 picoseconds.
+		// Hybrid path including quota / change-period storage; wasmtime compiled, 2026-12-03.
+		Weight::from_parts(300_000_000, 3581)
+			.saturating_add(T::DbWeight::get().reads(13_u64))
+			.saturating_add(T::DbWeight::get().writes(9_u64))
 	}
 	/// Storage: `CoaliLedger::Attesters` (r:1 w:0)
 	/// Proof: `CoaliLedger::Attesters` (`max_values`: None, `max_size`: Some(48), added: 2523, mode: `MaxEncodedLen`)
@@ -360,10 +376,11 @@ impl WeightInfo for () {
 	/// Proof: `CoaliLedger::VoteLog` (`max_values`: None, `max_size`: Some(64), added: 2539, mode: `MaxEncodedLen`)
 	fn record_vote() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `473`
+		//  Measured:  `990`
 		//  Estimated: `3582`
-		// Minimum execution time: 65_000_000 picoseconds.
-		Weight::from_parts(77_000_000, 3582)
+		// Minimum execution time: 255_000_000 picoseconds.
+		// Hybrid (sr25519 + ML-DSA-65); wasmtime compiled, 2026-12-03.
+		Weight::from_parts(276_000_000, 3582)
 			.saturating_add(RocksDbWeight::get().reads(7_u64))
 			.saturating_add(RocksDbWeight::get().writes(3_u64))
 	}
@@ -371,8 +388,22 @@ impl WeightInfo for () {
 	/// Proof: `CoaliLedger::Attesters` (`max_values`: None, `max_size`: Some(48), added: 2523, mode: `MaxEncodedLen`)
 	/// Storage: `CoaliLedger::TrustNonces` (r:1 w:1)
 	/// Proof: `CoaliLedger::TrustNonces` (`max_values`: None, `max_size`: Some(52), added: 2527, mode: `MaxEncodedLen`)
+	/// Storage: `CoaliLedger::Categories` (r:1 w:0)
+	/// Proof: `CoaliLedger::Categories` (`max_values`: None, `max_size`: Some(51), added: 2526, mode: `MaxEncodedLen`)
 	/// Storage: `CoaliLedger::TrustEdges` (r:1 w:1)
 	/// Proof: `CoaliLedger::TrustEdges` (`max_values`: None, `max_size`: Some(112), added: 2587, mode: `MaxEncodedLen`)
+	/// Storage: `Timestamp::Now` (r:1 w:0)
+	/// Proof: `Timestamp::Now` (`max_values`: Some(1), `max_size`: Some(8), added: 503, mode: `MaxEncodedLen`)
+	/// Storage: `CoaliLedger::TrustChangedAt` (r:1 w:1)
+	/// Proof: `CoaliLedger::TrustChangedAt` (`max_values`: None, `max_size`: Some(116), added: 2591, mode: `MaxEncodedLen`)
+	/// Storage: `CoaliLedger::TrustsByAttesterInBlock` (r:1 w:1)
+	/// Proof: `CoaliLedger::TrustsByAttesterInBlock` (`max_values`: None, `max_size`: Some(56), added: 2531, mode: `MaxEncodedLen`)
+	/// Storage: `CoaliLedger::TrustWeightInBlock` (r:1 w:1)
+	/// Proof: `CoaliLedger::TrustWeightInBlock` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
+	/// Storage: `CoaliLedger::CategoryUse` (r:1 w:1)
+	/// Proof: `CoaliLedger::CategoryUse` (`max_values`: None, `max_size`: Some(16), added: 2491, mode: `MaxEncodedLen`)
+	/// Storage: `CoaliLedger::TrustReceivedIn` (r:1 w:1)
+	/// Proof: `CoaliLedger::TrustReceivedIn` (`max_values`: None, `max_size`: Some(64), added: 2539, mode: `MaxEncodedLen`)
 	/// Storage: `CoaliLedger::TrustPairs` (r:1 w:1)
 	/// Proof: `CoaliLedger::TrustPairs` (`max_values`: None, `max_size`: Some(100), added: 2575, mode: `MaxEncodedLen`)
 	/// Storage: `CoaliLedger::TrustReceived` (r:1 w:1)
@@ -381,12 +412,13 @@ impl WeightInfo for () {
 	/// Proof: `ProofOfTrust::Verified` (`max_values`: None, `max_size`: Some(80), added: 2555, mode: `MaxEncodedLen`)
 	fn record_trust() -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `283`
-		//  Estimated: `3577`
-		// Minimum execution time: 60_000_000 picoseconds.
-		Weight::from_parts(64_000_000, 3577)
-			.saturating_add(RocksDbWeight::get().reads(6_u64))
-			.saturating_add(RocksDbWeight::get().writes(4_u64))
+		//  Measured:  `854`
+		//  Estimated: `3581`
+		// Minimum execution time: 285_000_000 picoseconds.
+		// Hybrid path including quota / change-period storage; wasmtime compiled, 2026-12-03.
+		Weight::from_parts(300_000_000, 3581)
+			.saturating_add(RocksDbWeight::get().reads(13_u64))
+			.saturating_add(RocksDbWeight::get().writes(9_u64))
 	}
 	/// Storage: `CoaliLedger::Attesters` (r:1 w:0)
 	/// Proof: `CoaliLedger::Attesters` (`max_values`: None, `max_size`: Some(48), added: 2523, mode: `MaxEncodedLen`)
