@@ -1,0 +1,7 @@
+{
+  "description": "Fixed vector for coali/mldsa-seed/v1. PK and signature are recomputed deterministically in tests (noble extraEntropy:false); seed32 is the golden value.",
+  "uri": "bottom drive obey lake curtain smoke basket hold race lonely fits walk//coali//u//user-1//vote//11111111-2222-4333-8444-555555555555",
+  "seed32": "0x7bc28bba7652ff82db2aa7f49deb2096ee138f5475b704a586efb1ff653c311d",
+  "message": "0x636f616c692f70712d63726f73732d766563746f722f7631",
+  "messageUtf8": "coali/pq-cross-vector/v1"
+}

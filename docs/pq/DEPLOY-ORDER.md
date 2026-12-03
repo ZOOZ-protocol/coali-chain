@@ -29,3 +29,12 @@ may `register_pq_key` again.
 
 `utility.batch` / `batch_all` is one extrinsic → one inherited implication → one
 ML-DSA signature covers the whole batch.
+
+## Relayer
+
+- Ephemeral vote/trust ML-DSA: [`MLDSA-SEED.md`](./MLDSA-SEED.md)
+- Attester seeds: `ATTESTER_MLDSA_SEED`, `TRUST_ATTESTER_MLDSA_SEED`,
+  `IDENTITY_ATTESTER_MLDSA_SEED`, `KYC3_ATTESTER_MLDSA_SEED` (32-byte hex).
+  Generate with `node relayer/generate-mldsa-seeds.mjs` → `deploy/secrets/` (gitignored).
+- Register after deploy: `node --env-file=… relayer/register-pq-keys.mjs`
+- Local e2e (no outbox): `scripts/e2e/pq-local.mjs` against `scripts/local-net.sh`

@@ -294,3 +294,32 @@ fn attester_pq_required_blocks_attester_without_key() {
 		assert_ok!(validate_ext(account(&pair("Normie")), None, &call));
 	});
 }
+
+fn hex_to_vec(s: &str) -> Vec<u8> {
+	let s = s.trim().strip_prefix("0x").unwrap_or(s.trim());
+	(0..s.len())
+		.step_by(2)
+		.map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex"))
+		.collect()
+}
+
+/// Cross-check: signature produced by @noble/post-quantum (docs/pq/test-vector-*.hex) verifies in fips204.
+#[test]
+fn noble_cross_vector_verifies() {
+	let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+	let pk = hex_to_vec(&std::fs::read_to_string(root.join("docs/pq/test-vector-pk.hex")).expect("pk hex"));
+	let sig = hex_to_vec(&std::fs::read_to_string(root.join("docs/pq/test-vector-sig.hex")).expect("sig hex"));
+	let msg = hex_to_vec("0x636f616c692f70712d63726f73732d766563746f722f7631");
+	assert_eq!(pk.len(), ML_DSA_65_PK_LEN);
+	assert_eq!(sig.len(), ML_DSA_65_SIG_LEN);
+	let mut pk_arr = [0u8; ML_DSA_65_PK_LEN];
+	let mut sig_arr = [0u8; ML_DSA_65_SIG_LEN];
+	pk_arr.copy_from_slice(&pk);
+	sig_arr.copy_from_slice(&sig);
+	assert!(
+		crate::verify_ml_dsa_65(&pk_arr, &sig_arr, &msg),
+		"fips204 rejected a noble-produced ML-DSA-65 signature"
+	);
+	sig_arr[0] ^= 1;
+	assert!(!crate::verify_ml_dsa_65(&pk_arr, &sig_arr, &msg));
+}

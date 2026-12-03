@@ -26,16 +26,35 @@
 // Env: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, CHAIN_WS, CHAIN_NETWORK,
 //      CHAIN_TAG (8 chars, must match the runtime), ATTESTER_URI, VOTER_MASTER_SEED,
 //      IDENTITY_ATTESTER_URI (default: ATTESTER_URI), TRUST_BATCH_HOURS (default 0: immediate).
+// PQ (optional per signer): ATTESTER_MLDSA_SEED, TRUST_ATTESTER_MLDSA_SEED,
+//      IDENTITY_ATTESTER_MLDSA_SEED, KYC3_ATTESTER_MLDSA_SEED (32-byte hex).
 // Flags: --once (single tick), --interval=<seconds> (default 30).
 
 import { ApiPromise, WsProvider } from "@polkadot/api";
 import { Keyring } from "@polkadot/keyring";
-import { compactAddLength, stringToU8a, u8aConcat, u8aToHex, hexToU8a, u8aEq } from "@polkadot/util";
+import { stringToU8a, u8aConcat, u8aToHex, hexToU8a, u8aEq } from "@polkadot/util";
 import { blake2AsU8a, cryptoWaitReady, encodeAddress, signatureVerify } from "@polkadot/util-crypto";
-import { commitmentOf, uuidBytes, votePayload } from "./voteCodec.mjs";
+import {
+  commitmentOf,
+  uuidBytes,
+  votePayload,
+  votePayloadV2,
+  trustPayload as trustPayloadV1Codec,
+  trustPayloadV2,
+  userProofClassic,
+  userProofHybrid,
+  parseWalletProof,
+} from "./voteCodec.mjs";
 import { voteSigningPlan } from "./votePlan.mjs";
 import { welcomeAction } from "./welcome.mjs";
 import { createAlerts, isOutage } from "./alerts.mjs";
+import { mldsaKeypairFromUri, mldsaKeypairFromSeed, mldsaSign, mldsaVerify, parseSeedEnv } from "./mlDsa.mjs";
+import {
+  CHECK_PQ_SIGNED_EXTENSIONS,
+  ensurePqExtensionRegistered,
+  hasRegisteredPqKey,
+  signWithOptionalPq,
+} from "./pqExtension.mjs";
 
 const env = (k, d) => {
   const v = process.env[k] ?? d;
@@ -169,7 +188,12 @@ function merkleRoot(leaves) {
 // Chain
 // ---------------------------------------------------------------------------
 await cryptoWaitReady();
-const api = await ApiPromise.create({ provider: new WsProvider(env("CHAIN_WS", "ws://127.0.0.1:9944")), noInitWarn: true });
+const api = await ApiPromise.create({
+  provider: new WsProvider(env("CHAIN_WS", "ws://127.0.0.1:9944")),
+  noInitWarn: true,
+  signedExtensions: CHECK_PQ_SIGNED_EXTENSIONS,
+});
+ensurePqExtensionRegistered(api);
 const keyring = new Keyring({ type: "sr25519", ss58Format: api.registry.chainSS58 ?? 42 });
 const attester = keyring.addFromUri(env("ATTESTER_URI"));
 // Votes keep this key. Trusts use a second one so a trust nonce can never hold a vote.
@@ -177,28 +201,67 @@ const attester = keyring.addFromUri(env("ATTESTER_URI"));
 const trustAttester = process.env.TRUST_ATTESTER_URI ? keyring.addFromUri(process.env.TRUST_ATTESTER_URI) : attester;
 const identityAttester = keyring.addFromUri(env("IDENTITY_ATTESTER_URI", env("ATTESTER_URI")));
 const MASTER = env("VOTER_MASTER_SEED");
-const voterKey = (userId, decisionId) => keyring.addFromUri(`${MASTER}//coali//u//${userId}//vote//${decisionId}`);
+const voterUri = (userId, decisionId) => `${MASTER}//coali//u//${userId}//vote//${decisionId}`;
+const voterKey = (userId, decisionId) => keyring.addFromUri(voterUri(userId, decisionId));
 // A user receives trust on one address (public, shown on their profile). Trust they give is
 // signed from one address per trusted person (key_version 2), never linked to them or to each
 // other. key_version 1 (before runtime 204) used a single giving address per user; it is only
 // used to revoke those old edges.
-const trustKey = (userId) => keyring.addFromUri(`${MASTER}//coali//u//${userId}//trust`);
-const giveKey = (userId, trustedId, version) =>
-  keyring.addFromUri(
-    version >= 2 ? `${MASTER}//coali//u//${userId}//trust//give//${trustedId}` : `${MASTER}//coali//u//${userId}//trust//give`,
-  );
-const ACTION_INDEX = { Give: 0, Revoke: 1 };
+const trustUri = (userId) => `${MASTER}//coali//u//${userId}//trust`;
+const trustKey = (userId) => keyring.addFromUri(trustUri(userId));
+const giveUri = (userId, trustedId, version) =>
+  version >= 2 ? `${MASTER}//coali//u//${userId}//trust//give//${trustedId}` : `${MASTER}//coali//u//${userId}//trust//give`;
+const giveKey = (userId, trustedId, version) => keyring.addFromUri(giveUri(userId, trustedId, version));
+
+const encU32 = (n) => api.createType("u32", n).toU8a();
+
+function loadAttesterMldsa(envName, pair) {
+  try {
+    const raw = process.env[envName];
+    if (!raw) {
+      log(`warning: ${envName} unset; ${pair.address} will not attach CheckPqSignature`);
+      return null;
+    }
+    return mldsaKeypairFromSeed(parseSeedEnv(envName, raw));
+  } catch (e) {
+    log(`warning: ${envName} invalid (${e.message}); continuing without PQ for ${pair.address}`);
+    return null;
+  }
+}
+const attesterMldsa = loadAttesterMldsa("ATTESTER_MLDSA_SEED", attester);
+const trustAttesterMldsa =
+  trustAttester.address === attester.address ? attesterMldsa : loadAttesterMldsa("TRUST_ATTESTER_MLDSA_SEED", trustAttester);
+const identityAttesterMldsa =
+  identityAttester.address === attester.address
+    ? attesterMldsa
+    : loadAttesterMldsa("IDENTITY_ATTESTER_MLDSA_SEED", identityAttester);
 
 function trustPayload(trusterPub, trustedPub, categoryId, action, nonce) {
-  return u8aConcat(
-    compactAddLength(stringToU8a("coali/trust/v1")),
-    CHAIN_TAG,
-    trusterPub,
-    trustedPub,
-    api.createType("u32", categoryId).toU8a(),
-    new Uint8Array([ACTION_INDEX[action]]),
-    api.createType("u32", nonce).toU8a(),
-  );
+  return trustPayloadV1Codec(trusterPub, trustedPub, categoryId, action, nonce, CHAIN_TAG, encU32);
+}
+
+let kyc3Key = null;
+let kyc3Mldsa = null;
+
+function mldsaForSigner(signer) {
+  if (signer.address === attester.address) return attesterMldsa;
+  if (signer.address === trustAttester.address) return trustAttesterMldsa;
+  if (signer.address === identityAttester.address) return identityAttesterMldsa;
+  if (kyc3Key && signer.address === kyc3Key.address) return kyc3Mldsa;
+  return null;
+}
+
+/** Cache: address → whether AccountPqKeys is set (refreshed each tick). */
+const pqRegistered = new Map();
+async function signerPqReady(signer) {
+  const mldsa = mldsaForSigner(signer);
+  if (!mldsa) return null;
+  let ready = pqRegistered.get(signer.address);
+  if (ready === undefined) {
+    ready = await hasRegisteredPqKey(api, signer.address);
+    pqRegistered.set(signer.address, ready);
+  }
+  return ready ? mldsa : null;
 }
 
 if (typeof api.tx.coaliLedger.revealVotes !== "function") {
@@ -221,19 +284,31 @@ else if (!(await api.query.coaliLedger.attesters(trustAttester.address)).isSome)
 const canAttestIdentities = (await api.query.proofOfTrust.identityAttesters(identityAttester.address)).isSome;
 if (!canAttestIdentities) log(`warning: ${identityAttester.address} is not an identity attester; trust from new addresses will not count for validators`);
 
-function submit(tx, nonce, signer = attester) {
-  return new Promise((resolve) => {
-    let txHash = null;
-    tx.signAndSend(signer, { nonce }, ({ status, dispatchError, txHash: h }) => {
-      txHash = h.toHex();
-      if (dispatchError) {
-        const m = dispatchError.isModule ? api.registry.findMetaError(dispatchError.asModule) : null;
-        return resolve({ ok: false, txHash, error: m ? `${m.section}.${m.name}` : dispatchError.toString() });
-      }
-      if (status.isFinalized) resolve({ ok: true, txHash, blockHash: status.asFinalized.toHex() });
-      if (status.isDropped || status.isInvalid || status.isUsurped) resolve({ ok: false, txHash, error: status.type });
-    }).catch((e) => resolve({ ok: false, txHash, error: e.message }));
-  });
+async function submit(tx, nonce, signer = attester) {
+  const mldsa = await signerPqReady(signer);
+  try {
+    const { signed } = await signWithOptionalPq(api, tx, signer, {
+      nonce,
+      chainTag: CHAIN_TAG,
+      mldsa,
+    });
+    return await new Promise((resolve) => {
+      let txHash = null;
+      signed
+        .send(({ status, dispatchError, txHash: h }) => {
+          txHash = h?.toHex?.() ?? txHash;
+          if (dispatchError) {
+            const m = dispatchError.isModule ? api.registry.findMetaError(dispatchError.asModule) : null;
+            return resolve({ ok: false, txHash, error: m ? `${m.section}.${m.name}` : dispatchError.toString() });
+          }
+          if (status.isFinalized) resolve({ ok: true, txHash, blockHash: status.asFinalized.toHex() });
+          if (status.isDropped || status.isInvalid || status.isUsurped) resolve({ ok: false, txHash, error: status.type });
+        })
+        .catch((e) => resolve({ ok: false, txHash, error: e.message }));
+    });
+  } catch (e) {
+    return { ok: false, txHash: null, error: e.message };
+  }
 }
 
 async function blockNumber(hash) {
@@ -282,12 +357,24 @@ async function prepare(row, tick) {
       pre.push({ tx: api.tx.proofOfTrust.attestIdentity(truster.address, true), signer: identityAttester });
     }
     const nonce = (await api.query.coaliLedger.trustNonces(truster.address)).toNumber();
-    const signature = {
-      Sr25519: truster.sign(trustPayload(truster.publicKey, trusted.publicKey, p.category_id, p.action, nonce)),
-    };
+    const uri = giveUri(p.truster_id, p.trusted_id, version);
+    const mldsa = mldsaKeypairFromUri(uri);
+    const payloadV2 = trustPayloadV2(
+      truster.publicKey,
+      trusted.publicKey,
+      p.category_id,
+      p.action,
+      nonce,
+      mldsa.publicKey,
+      CHAIN_TAG,
+      encU32,
+    );
+    const classic = truster.sign(payloadV2);
+    const mldsaSig = mldsaSign(payloadV2, mldsa.secretKey);
+    const proof = userProofHybrid(classic, mldsa.publicKey, mldsaSig);
     return {
       pre,
-      tx: api.tx.coaliLedger.recordTrust(truster.address, trusted.address, p.category_id, p.action, nonce, signature),
+      tx: api.tx.coaliLedger.recordTrust(truster.address, trusted.address, p.category_id, p.action, nonce, proof),
       result: { ...result, nonce },
       extra,
     };
@@ -315,20 +402,37 @@ async function prepare(row, tick) {
     const id = uuidBytes(p.decision_id);
     let voterPub;
     let voterAddress;
-    let signatureBytes;
+    let proof;
     if (plan === "wallet") {
       voterPub = hexToU8a(p.voter_public);
-      signatureBytes = hexToU8a(p.voter_signature);
-      const payload = votePayload(p.decision_id, voterPub, commitment, p.kind, CHAIN_TAG);
-      if (!signatureVerify(payload, signatureBytes, voterPub).isValid) {
-        throw new Error("bad wallet vote signature");
-      }
       voterAddress = encodeAddress(voterPub, api.registry.chainSS58 ?? 42);
+      const parsed = parseWalletProof(p);
+      if (parsed.kind === "Classic") {
+        const payload = votePayload(p.decision_id, voterPub, commitment, p.kind, CHAIN_TAG);
+        if (!signatureVerify(payload, parsed.classicBytes, voterPub).isValid) {
+          throw new Error("bad wallet vote signature (classic)");
+        }
+        proof = userProofClassic(parsed.classicBytes);
+      } else {
+        const payload = votePayloadV2(p.decision_id, voterPub, commitment, p.kind, parsed.mldsaPk, CHAIN_TAG);
+        if (!signatureVerify(payload, parsed.classicBytes, voterPub).isValid) {
+          throw new Error("bad wallet vote signature (hybrid sr25519)");
+        }
+        if (!mldsaVerify(parsed.mldsaSig, payload, parsed.mldsaPk)) {
+          throw new Error("bad wallet vote signature (hybrid ML-DSA)");
+        }
+        proof = userProofHybrid(parsed.classicBytes, parsed.mldsaPk, parsed.mldsaSig);
+      }
     } else {
-      const voter = voterKey(p.user_id, p.decision_id);
+      const uri = voterUri(p.user_id, p.decision_id);
+      const voter = keyring.addFromUri(uri);
       voterPub = voter.publicKey;
       voterAddress = voter.address;
-      signatureBytes = voter.sign(votePayload(p.decision_id, voterPub, commitment, p.kind, CHAIN_TAG));
+      const mldsa = mldsaKeypairFromUri(uri);
+      const payload = votePayloadV2(p.decision_id, voterPub, commitment, p.kind, mldsa.publicKey, CHAIN_TAG);
+      const classic = voter.sign(payload);
+      const mldsaSig = mldsaSign(payload, mldsa.secretKey);
+      proof = userProofHybrid(classic, mldsa.publicKey, mldsaSig);
     }
     const result = { commitment: u8aToHex(commitment), voter_public: u8aToHex(voterPub) };
     const extra = { chain_address: voterAddress };
@@ -355,12 +459,12 @@ async function prepare(row, tick) {
       }
       tick.votes.set(key, (tick.votes.get(key) ?? 0) + 1);
     }
-    const signature = { Sr25519: signatureBytes };
     return {
       pre,
-      tx: api.tx.coaliLedger.recordVote(id, voterAddress, commitment, p.kind, signature),
+      tx: api.tx.coaliLedger.recordVote(id, voterAddress, commitment, p.kind, proof),
       result,
       extra,
+      batchableVote: true,
     };
   }
   if (row.kind === "snapshot") {
@@ -677,7 +781,8 @@ async function payZoozWelcomes() {
 // of each approved KYC and withdraws it when the KYC is no longer approved or the wallet changed.
 // Which approvals a network receives (sandbox / production) is set in platform_settings.kyc_chain.
 // ---------------------------------------------------------------------------
-const kyc3Key = process.env.KYC3_ATTESTER_URI ? keyring.addFromUri(process.env.KYC3_ATTESTER_URI) : null;
+kyc3Key = process.env.KYC3_ATTESTER_URI ? keyring.addFromUri(process.env.KYC3_ATTESTER_URI) : null;
+kyc3Mldsa = kyc3Key ? loadAttesterMldsa("KYC3_ATTESTER_MLDSA_SEED", kyc3Key) : null;
 let kyc3Ready = null;
 
 async function syncKycAttestations() {
@@ -743,6 +848,7 @@ async function refreshWalletVoteSignature() {
 
 async function tick() {
   eligibleVoters = null;
+  pqRegistered.clear();
   await refreshWalletVoteSignature();
   const kycStamps = await step("inscription des KYC refusée", syncKycAttestations);
   if (kycStamps) log(`kyc: ${kycStamps} stamps written`);
@@ -797,6 +903,35 @@ async function tick() {
   };
   const tickState = { trusters: new Set(), votes: new Map(), caps: new Map() };
   const inflight = [];
+  const voteBatch = []; // { row, prep } for recordVote when attester PQ is registered
+  const attesterPq = await signerPqReady(attester);
+
+  async function finalizeOne(row, prePromises, donePromise) {
+    const failed = [];
+    for (const r of await Promise.all(prePromises)) {
+      if (!r.ok) failed.push(`préparation ${row.kind} ${row.ref ?? row.id}: ${r.error}`);
+    }
+    const r = await donePromise;
+    if (r.ok) {
+      await updateRow(row.id, {
+        status: "confirmed",
+        tx_hash: r.txHash,
+        block_hash: r.blockHash,
+        block_number: await blockNumber(r.blockHash),
+        last_error: null,
+      });
+      return true;
+    }
+    if (TRANSIENT.test(r.error ?? "")) {
+      await updateRow(row.id, { status: "pending", attempts: row.attempts, last_error: r.error });
+    } else {
+      failed.push(`${row.kind} ${row.ref ?? row.id}: ${r.error}`);
+      await updateRow(row.id, { status: "failed", tx_hash: r.txHash, last_error: r.error });
+    }
+    if (failed.length) await notify(failed.slice(0, 5).join(" ; "));
+    return false;
+  }
+
   for (const row of rows) {
     // Snapshots need the votes before them on chain; leave them for the next tick.
     if (row.kind === "snapshot" && inflight.some((f) => f.row.decision_id === row.decision_id)) continue;
@@ -804,6 +939,12 @@ async function tick() {
       const prep = await prepare(row, tickState);
       if (prep.done) {
         await updateRow(row.id, { status: "confirmed", result: prep.done, last_error: null, ...prep.extra });
+        continue;
+      }
+      // Batch only pure recordVote when the ledger attester has a registered PQ key.
+      if (attesterPq && row.kind === "vote" && prep.batchableVote && !(prep.pre ?? []).length) {
+        await updateRow(row.id, { status: "sent", attempts: row.attempts + 1, result: prep.result, ...prep.extra });
+        voteBatch.push({ row, prep });
         continue;
       }
       const pre = (prep.pre ?? []).map((p) => submit(p.tx, nextNonce(p.signer), p.signer));
@@ -820,29 +961,38 @@ async function tick() {
 
   let ok = 0;
   for (const { row, pre, done } of inflight) {
-    const failed = [];
-    for (const r of await Promise.all(pre)) if (!r.ok) failed.push(`préparation ${row.kind} ${row.ref ?? row.id}: ${r.error}`);
-    const r = await done;
-    if (r.ok) {
-      ok++;
-      await updateRow(row.id, {
-        status: "confirmed",
-        tx_hash: r.txHash,
-        block_hash: r.blockHash,
-        block_number: await blockNumber(r.blockHash),
-        last_error: null,
-      });
-    } else if (TRANSIENT.test(r.error ?? "")) {
-      // Not this row's fault (e.g. the chain clock is a few seconds behind): retry without
-      // consuming an attempt.
-      await updateRow(row.id, { status: "pending", attempts: row.attempts, last_error: r.error });
-    } else {
-      failed.push(`${row.kind} ${row.ref ?? row.id}: ${r.error}`);
-      await updateRow(row.id, { status: "failed", tx_hash: r.txHash, last_error: r.error });
-    }
-    if (failed.length) await notify(failed.slice(0, 5).join(" ; "));
+    if (await finalizeOne(row, pre, done)) ok++;
   }
-  log(`enqueued ${JSON.stringify(enq)}; sent ${inflight.length}, confirmed ${ok}`);
+
+  if (voteBatch.length) {
+    const batchTx = api.tx.utility.batchAll(voteBatch.map((v) => v.prep.tx));
+    const batchRes = await submit(batchTx, nextNonce(attester), attester);
+    if (batchRes.ok) {
+      const bn = await blockNumber(batchRes.blockHash);
+      for (const { row } of voteBatch) {
+        ok++;
+        await updateRow(row.id, {
+          status: "confirmed",
+          tx_hash: batchRes.txHash,
+          block_hash: batchRes.blockHash,
+          block_number: bn,
+          last_error: null,
+        });
+      }
+    } else if (TRANSIENT.test(batchRes.error ?? "")) {
+      for (const { row } of voteBatch) {
+        await updateRow(row.id, { status: "pending", attempts: row.attempts, last_error: batchRes.error });
+      }
+    } else {
+      log(`vote batch_all failed (${batchRes.error}); falling back to one-by-one`);
+      for (const { row, prep } of voteBatch) {
+        const r = await submit(prep.tx, nextNonce(attester), attester);
+        if (await finalizeOne(row, [], Promise.resolve(r))) ok++;
+      }
+    }
+  }
+
+  log(`enqueued ${JSON.stringify(enq)}; sent ${inflight.length + voteBatch.length}, confirmed ${ok}`);
 }
 
 // A tick that does not end within STALL_EXIT_MIN minutes (a call to the node that never returns)
