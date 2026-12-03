@@ -66,6 +66,7 @@ frame-system-benchmarking = { optional = true, workspace = true }
 
 # The pallet in this template.
 pallet-coali-ledger = { workspace = true }
+pallet-pq-keys = { workspace = true }
 pallet-proof-of-trust = { workspace = true }
 pallet-zooz-economy = { workspace = true }
 pallet-session = { workspace = true, features = ["historical"] }
@@ -108,6 +109,7 @@ std = [
 	"pallet-proxy/std",
 	"pallet-offences/std",
 	"pallet-coali-ledger/std",
+	"pallet-pq-keys/std",
 	"pallet-proof-of-trust/std",
 	"pallet-zooz-economy/std",
 	"pallet-session/std",
@@ -150,6 +152,7 @@ runtime-benchmarks = [
 	"pallet-proxy/runtime-benchmarks",
 	"pallet-offences/runtime-benchmarks",
 	"pallet-coali-ledger/runtime-benchmarks",
+	"pallet-pq-keys/runtime-benchmarks",
 	"pallet-proof-of-trust/runtime-benchmarks",
 	"pallet-zooz-economy/runtime-benchmarks",
 	"pallet-session/runtime-benchmarks",
@@ -174,6 +177,7 @@ try-runtime = [
 	"pallet-proxy/try-runtime",
 	"pallet-offences/try-runtime",
 	"pallet-coali-ledger/try-runtime",
+	"pallet-pq-keys/try-runtime",
 	"pallet-proof-of-trust/try-runtime",
 	"pallet-zooz-economy/try-runtime",
 	"pallet-session/try-runtime",

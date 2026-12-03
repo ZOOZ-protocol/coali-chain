@@ -114,6 +114,7 @@ pub fn create_benchmark_extrinsic(
 		frame_system::CheckNonZeroSender::<runtime::Runtime>::new(),
 		frame_system::CheckSpecVersion::<runtime::Runtime>::new(),
 		frame_system::CheckTxVersion::<runtime::Runtime>::new(),
+		pallet_pq_keys::CheckPqSignature::<runtime::Runtime>::new(),
 		frame_system::CheckGenesis::<runtime::Runtime>::new(),
 		frame_system::CheckEra::<runtime::Runtime>::from(sp_runtime::generic::Era::mortal(
 			period,
@@ -134,6 +135,7 @@ pub fn create_benchmark_extrinsic(
 			(),
 			runtime::VERSION.spec_version,
 			runtime::VERSION.transaction_version,
+			(),
 			genesis_hash,
 			best_hash,
 			(),

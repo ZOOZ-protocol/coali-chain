@@ -9,6 +9,7 @@ edition = "2021"
 members = [
     "node",
     "pallets/coali-ledger",
+    "pallets/pq-keys",
     "pallets/proof-of-trust",
     "pallets/zooz-economy",
     "pallets/token-allowlist",
@@ -46,6 +47,7 @@ pallet-multisig = { git = "https://github.com/paritytech/polkadot-sdk.git", tag 
 pallet-proxy = { git = "https://github.com/paritytech/polkadot-sdk.git", tag = "polkadot-stable2606-3", default-features = false }
 pallet-offences = { git = "https://github.com/paritytech/polkadot-sdk.git", tag = "polkadot-stable2606-3", default-features = false }
 pallet-coali-ledger = { path = "./pallets/coali-ledger", default-features = false }
+pallet-pq-keys = { path = "./pallets/pq-keys", default-features = false }
 pallet-proof-of-trust = { path = "./pallets/proof-of-trust", default-features = false }
 pallet-zooz-economy = { path = "./pallets/zooz-economy", default-features = false }
 pallet-session = { git = "https://github.com/paritytech/polkadot-sdk.git", tag = "polkadot-stable2606-3", default-features = false }

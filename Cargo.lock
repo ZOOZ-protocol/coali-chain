@@ -1431,6 +1431,7 @@ dependencies = [
  "frame-system",
  "futures",
  "jsonrpsee",
+ "pallet-pq-keys",
  "pallet-transaction-payment",
  "pallet-transaction-payment-rpc",
  "sc-basic-authorship",
@@ -1483,6 +1484,7 @@ dependencies = [
  "pallet-multisig",
  "pallet-nfts",
  "pallet-offences",
+ "pallet-pq-keys",
  "pallet-proof-of-trust",
  "pallet-proxy",
  "pallet-session",
@@ -6951,6 +6953,24 @@ dependencies = [
  "serde",
  "sp-runtime",
  "sp-staking",
+]
+
+[[package]]
+name = "pallet-pq-keys"
+version = "0.1.0"
+dependencies = [
+ "fips204",
+ "frame-benchmarking",
+ "frame-support",
+ "frame-system",
+ "pallet-utility",
+ "parity-scale-codec",
+ "rand_core 0.6.4",
+ "scale-info",
+ "sp-core",
+ "sp-io",
+ "sp-keystore",
+ "sp-runtime",
 ]
 
 [[package]]

@@ -367,6 +367,23 @@ impl frame_support::traits::Contains<AccountId> for ApprovedApps {
 	}
 }
 
+/// Identity attesters as a `Contains` set (for `pallet-pq-keys` mandatory rule).
+pub struct IdentityAttesterSet;
+impl frame_support::traits::Contains<AccountId> for IdentityAttesterSet {
+	fn contains(who: &AccountId) -> bool {
+		pallet_proof_of_trust::IdentityAttesters::<Runtime>::contains_key(who)
+	}
+}
+
+impl pallet_pq_keys::Config for Runtime {
+	type ChainTag = CoaliChainTag;
+	type AdminOrigin = frame_system::EnsureRoot<AccountId>;
+	type IsLedgerAttester = ApprovedApps;
+	type IsIdentityAttester = IdentityAttesterSet;
+	type WeightInfo =
+		pallet_pq_keys::weights::Margin<pallet_pq_keys::weights::SubstrateWeight<Runtime>, 3>;
+}
+
 /// Validators of the current session, which share the block rewards.
 pub struct SessionValidatorCount;
 impl frame_support::traits::Get<u32> for SessionValidatorCount {

@@ -71,11 +71,11 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	//   `spec_version`, and `authoring_version` are the same between Wasm and native.
 	// This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
 	//   the compatible custom types.
-	spec_version: 210,
+	spec_version: 211,
 	impl_version: 1,
 	apis: apis::RUNTIME_API_VERSIONS,
-	// 3: coali-ledger record_vote/record_trust take UserProof (classic | hybrid ML-DSA-65).
-	transaction_version: 3,
+	// 4: TxExtension adds CheckPqSignature (durable ML-DSA-65 account keys).
+	transaction_version: 4,
 	system_version: 1,
 };
 
@@ -150,11 +150,15 @@ pub type SignedBlock = generic::SignedBlock<Block>;
 pub type BlockId = generic::BlockId<Block>;
 
 /// The `TransactionExtension` to the basic transaction logic.
+///
+/// `CheckPqSignature` sits before `CheckGenesis` so genesis (and later era/nonce/…)
+/// are part of the ML-DSA inherited implication. See `docs/pq/DEPLOY-ORDER.md`.
 pub type TxExtension = (
 	frame_system::AuthorizeCall<Runtime>,
 	frame_system::CheckNonZeroSender<Runtime>,
 	frame_system::CheckSpecVersion<Runtime>,
 	frame_system::CheckTxVersion<Runtime>,
+	pallet_pq_keys::CheckPqSignature<Runtime>,
 	frame_system::CheckGenesis<Runtime>,
 	frame_system::CheckEra<Runtime>,
 	frame_system::CheckNonce<Runtime>,
@@ -233,6 +237,10 @@ mod runtime {
 	// Coali proof ledger: decisions, vote commitments, trust events, tally snapshots.
 	#[runtime::pallet_index(7)]
 	pub type CoaliLedger = pallet_coali_ledger;
+
+	// Durable ML-DSA-65 account keys + CheckPqSignature extension.
+	#[runtime::pallet_index(20)]
+	pub type PqKeys = pallet_pq_keys;
 
 	#[runtime::pallet_index(11)]
 	pub type ZoozEconomy = pallet_zooz_economy;

@@ -1,0 +1,31 @@
+# PQ durable keys — deploy order
+
+Do **not** register attester PQ keys until the relayer can attach an ML-DSA-65
+signature on every extrinsic for those accounts.
+
+## Order
+
+1. **Runtime upgrade** — ship `pallet-pq-keys` + `CheckPqSignature` in `TxExtension`
+   (`AttesterPqRequired` stays `false`). Accounts without a registered key behave
+   as before (`CheckPqSignature = None`).
+2. **Relayer / SDK** — build and deploy a relayer that:
+   - reads `AccountPqKeys` for the signing account;
+   - if a key is present, signs
+     `blake2_256(SCALE(ChainTag ‖ inherited_implication))` with ML-DSA-65 and
+     puts the signature in `CheckPqSignature`;
+   - if absent, leaves `CheckPqSignature = None`.
+3. **Only then** — each attester (ledger + identity) calls `register_pq_key`.
+   After that, every extrinsic from that account must carry a valid ML-DSA sig.
+4. **Optional later** — root sets `set_attester_pq_required(true)` so ledger and
+   identity attesters cannot operate without a registered PQ key.
+
+## Lost key
+
+There is no `unregister`. Rotation needs the old ML-DSA key. If it is lost, root
+calls `force_reset_pq_key(account)` (emits `PqKeyForceReset`), then the account
+may `register_pq_key` again.
+
+## Batch
+
+`utility.batch` / `batch_all` is one extrinsic → one inherited implication → one
+ML-DSA signature covers the whole batch.

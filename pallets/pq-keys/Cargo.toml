@@ -1,0 +1,61 @@
+[package]
+name = "pallet-pq-keys"
+description = "Durable ML-DSA-65 account keys + TransactionExtension for Coali."
+version = "0.1.0"
+license = "BUSL-1.1"
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+codec = { features = ["derive"], workspace = true }
+scale-info = { features = ["derive"], workspace = true }
+frame-support = { workspace = true }
+frame-system = { workspace = true }
+sp-runtime = { workspace = true }
+fips204 = { workspace = true }
+rand_core = { version = "0.6.4", default-features = false }
+frame-benchmarking = { workspace = true, optional = true }
+sp-core = { workspace = true, optional = true }
+sp-io = { workspace = true, optional = true }
+
+[dev-dependencies]
+sp-core = { workspace = true, default-features = true }
+sp-io = { workspace = true, default-features = true }
+sp-keystore = { workspace = true, default-features = true }
+pallet-utility = { workspace = true, default-features = true }
+fips204 = { workspace = true, features = ["default-rng", "ml-dsa-65"] }
+
+[features]
+default = ["std"]
+std = [
+	"codec/std",
+	"frame-benchmarking?/std",
+	"sp-core?/std",
+	"sp-io?/std",
+	"frame-support/std",
+	"frame-system/std",
+	"pallet-utility/std",
+	"scale-info/std",
+	"sp-runtime/std",
+	"fips204/default-rng",
+]
+runtime-benchmarks = [
+	"dep:frame-benchmarking",
+	"dep:sp-core",
+	"dep:sp-io",
+	"frame-benchmarking/runtime-benchmarks",
+	"frame-support/runtime-benchmarks",
+	"frame-system/runtime-benchmarks",
+	"sp-runtime/runtime-benchmarks",
+]
+try-runtime = [
+	"frame-support/try-runtime",
+	"frame-system/try-runtime",
+	"sp-runtime/try-runtime",
+]
+
+[lints]
+workspace = true
