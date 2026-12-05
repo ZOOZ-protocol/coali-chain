@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.1
+
+- **Wallet durable PQ key:** `createPqRegistration` / `getPqKey` / `walletPqUri` — derive
+  `…//coali//pq//wallet` (Israel 3 `normalizeWords`), build `pqKeys.registerPqKey` args
+  (first registration only). After register, transfers use `signWithOptionalPq`.
+- `registerPayload` helper aligned with runtime 211 / relayer.
+
 ## 0.5.0
 
 - **Post-quantum (runtime 211):** ML-DSA-65 helpers (`mldsaSeedFromUri`, keygen/sign/verify) matching `docs/pq/MLDSA-SEED.md`.

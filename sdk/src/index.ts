@@ -64,3 +64,18 @@ export {
   type PqImplicationParts,
   type SignWithOptionalPqResult,
 } from "./pqExtension.js";
+export { REGISTER_CONTEXT, registerPayload, registerPayloadHex } from "./registerPayload.js";
+export {
+  WALLET_PQ_PATH,
+  SS58_FORMAT,
+  normalizeWords,
+  isHexSeed,
+  walletPqUri,
+  pairFromMnemonicOrSeed,
+  createPqRegistration,
+  walletMlDsaKeypair,
+  getPqKey,
+  pqKeyMatchesWallet,
+  type CreatePqRegistrationInput,
+  type CreatePqRegistrationResult,
+} from "./walletPq.js";

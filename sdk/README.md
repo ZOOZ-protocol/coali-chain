@@ -2,7 +2,7 @@
 
 TypeScript SDK for **Coalichain**, the Proof of Trust blockchain of the [ZOOZ Protocol](https://zooz.network). Read votes, trusts, decisions and results and verify them yourself; create tokens and NFTs; connect browser wallets.
 
-> **Version 0.5 — testnet.** Classic + hybrid (ML-DSA-65) vote/trust proofs. The API may still change before 1.0. Testnet data and tokens have no value.
+> **Version 0.5.1 — testnet.** Classic + hybrid (ML-DSA-65) vote/trust proofs and durable wallet PQ registration. The API may still change before 1.0. Testnet data and tokens have no value.
 
 ## Install
 
@@ -95,6 +95,8 @@ Decision ids are accepted as app UUIDs (`3f2a9c1e-…`) or on-chain ids (`0x3f2a
 `createHybridVoteProof` / `createHybridTrustProof` (from an sr25519 URI, same seed formula as `docs/pq/MLDSA-SEED.md`), `verifyVoteProof` / `verifyTrustProof` (Classic or Hybrid; returns `{ ok, kind }`). `ExplorerClient.verifyVote` (commitment check) is unchanged.
 
 Extrinsic signing with `CheckPqSignature`: `CHECK_PQ_SIGNED_EXTENSIONS`, `signWithOptionalPq` (needs `@polkadot/api`). `connect()` registers the 211 extensions.
+
+Durable wallet key (AccountPqKeys): `createPqRegistration({ mnemonicOrSeed, account, chainTag })` → args for `pqKeys.registerPqKey` (first time, `CheckPq = None`); then `getPqKey` / `walletMlDsaKeypair` + `signWithOptionalPq` for every later extrinsic. Path: `${normalizeWords(mnemonic)}//coali//pq//wallet` (same `normalizeWords` as Israel 3).
 
 ## Network
 

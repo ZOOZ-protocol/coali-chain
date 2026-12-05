@@ -1,6 +1,6 @@
 {
   "name": "@zooz-protocol/sdk",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "TypeScript SDK for Coalichain (ZOOZ Protocol): read votes, trusts and decisions, verify vote proofs (classic + hybrid ML-DSA-65), create tokens and NFTs, connect browser wallets.",
   "license": "Apache-2.0",
   "type": "module",
@@ -34,7 +34,8 @@
   },
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.json",
-    "test": "npm run build && node --test test/unit.test.mjs test/pq.test.mjs",
+    "test": "npm run build && node --test test/unit.test.mjs test/pq.test.mjs test/wallet-pq.test.mjs",
+    "test:wallet-pq-local": "npm run build && node test/wallet-pq-local.mjs",
     "test:live": "npm run build && node --test test/live.test.mjs",
     "test:tokens": "npm run build && node --test test/tokens.test.mjs",
     "release": "npm test && npm pack && npx -y esbuild@0.24.0 src/index.ts --bundle --format=esm --minify --target=es2020 --outfile=zooz-sdk-$npm_package_version.js"
