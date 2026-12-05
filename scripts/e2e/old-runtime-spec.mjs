@@ -22,11 +22,16 @@ top["0x3a636f6465"] = code;
 // and storage version 1, so that its v0 -> v1 migration runs).
 const pallet = (p) => xxhashAsHex(p, 128);
 const item = (p, i) => pallet(p) + xxhashAsHex(i, 128).slice(2);
-const drop = [
-  ...["Multisig", "Proxy", "Historical", "Offences"].map(pallet),
-  item("ProofOfTrust", "IdentityAttesters"),
-  pallet("ProofOfTrust") + xxhashAsHex(":__STORAGE_VERSION__:", 128).slice(2),
-];
+// Drop storage the live runtime does not have yet (so the old wasm does not see foreign
+// keys, and so that migrations for those pallets still run on upgrade).
+const drop = [pallet("PqKeys")]; // 211
+if (live < 204) {
+  drop.push(
+    ...["Multisig", "Proxy", "Historical", "Offences"].map(pallet),
+    item("ProofOfTrust", "IdentityAttesters"),
+    pallet("ProofOfTrust") + xxhashAsHex(":__STORAGE_VERSION__:", 128).slice(2),
+  );
+}
 for (const key of Object.keys(top)) if (drop.some((p) => key.startsWith(p))) delete top[key];
 // Genesis records the new version as already applied, which would skip the upgrade migrations.
 delete top[xxhashAsHex("System", 128) + xxhashAsHex("LastRuntimeUpgrade", 128).slice(2)];
