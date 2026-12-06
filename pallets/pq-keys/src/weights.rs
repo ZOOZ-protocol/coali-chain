@@ -1,7 +1,8 @@
 //! Weight functions for `pallet_pq_keys`.
 //!
 //! Extension verify cost aligned with hybrid `record_vote` ML-DSA verify (~276 µs
-//! wasmtime on M-series). Runtime charges `Margin<_, 3>` until re-run on reference HW.
+//! wasmtime on M-series). Runtime charges `Margin<_, 3>` on the compute part only
+//! until re-run on reference HW. RocksDb reads and writes are not multiplied.
 
 #![cfg_attr(rustfmt, rustfmt_skip)]
 #![allow(unused_parens)]
@@ -79,25 +80,26 @@ impl WeightInfo for () {
 /// `W` with execution time × `N` (dev machine vs validator). DB/proof kept as measured.
 pub struct Margin<W, const N: u64>(PhantomData<W>);
 
+fn scale_cpu<const N: u64>(w: Weight, reads: u64, writes: u64) -> Weight {
+	let db = RocksDbWeight::get().reads(reads).saturating_add(RocksDbWeight::get().writes(writes));
+	let cpu = w.ref_time().saturating_sub(db.ref_time());
+	Weight::from_parts(cpu.saturating_mul(N).saturating_add(db.ref_time()), w.proof_size())
+}
+
 impl<W: WeightInfo, const N: u64> WeightInfo for Margin<W, N> {
 	fn register_pq_key() -> Weight {
-		let w = W::register_pq_key();
-		Weight::from_parts(w.ref_time().saturating_mul(N), w.proof_size())
+		scale_cpu::<N>(W::register_pq_key(), 1, 1)
 	}
 	fn force_reset_pq_key() -> Weight {
-		let w = W::force_reset_pq_key();
-		Weight::from_parts(w.ref_time().saturating_mul(N), w.proof_size())
+		scale_cpu::<N>(W::force_reset_pq_key(), 1, 1)
 	}
 	fn set_attester_pq_required() -> Weight {
-		let w = W::set_attester_pq_required();
-		Weight::from_parts(w.ref_time().saturating_mul(N), w.proof_size())
+		scale_cpu::<N>(W::set_attester_pq_required(), 0, 1)
 	}
 	fn check_pq_none() -> Weight {
-		let w = W::check_pq_none();
-		Weight::from_parts(w.ref_time().saturating_mul(N), w.proof_size())
+		scale_cpu::<N>(W::check_pq_none(), 2, 0)
 	}
 	fn check_pq_verify() -> Weight {
-		let w = W::check_pq_verify();
-		Weight::from_parts(w.ref_time().saturating_mul(N), w.proof_size())
+		scale_cpu::<N>(W::check_pq_verify(), 2, 0)
 	}
 }

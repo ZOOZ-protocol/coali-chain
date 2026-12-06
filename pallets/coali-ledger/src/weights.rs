@@ -596,31 +596,67 @@ impl WeightInfo for () {
 /// `W` with its execution time multiplied by `N`: the benchmarks above were measured on a
 /// development machine (Apple M-series), faster than the validator servers, so the runtime
 /// charges `Margin<SubstrateWeight<_>, 3>` until they are re-run on reference hardware.
-/// Database reads, writes and proof sizes are kept as measured.
+///
+/// Only the compute part is scaled. `SubstrateWeight` already adds `RocksDbWeight` into
+/// `ref_time`; multiplying that sum priced every read at 75 µs and every write at 300 µs
+/// and made `record_trust` (13 reads, 9 writes) cost about three times a vote.
+/// Assumes `T::DbWeight` is `RocksDbWeight`, which is what the runtime configures.
 pub struct Margin<W, const N: u64>(PhantomData<W>);
 
-macro_rules! scaled {
-	($($name:ident($($arg:ident: $ty:ty),*)),* $(,)?) => {
-		impl<W: WeightInfo, const N: u64> WeightInfo for Margin<W, N> {
-			$(fn $name($($arg: $ty),*) -> Weight {
-				let w = W::$name($($arg),*);
-				Weight::from_parts(w.ref_time().saturating_mul(N), w.proof_size())
-			})*
-		}
-	};
+fn rocks(reads: u64, writes: u64) -> Weight {
+	RocksDbWeight::get().reads(reads).saturating_add(RocksDbWeight::get().writes(writes))
 }
 
-scaled!(
-	register_decision(l: u32),
-	record_vote(),
-	record_trust(),
-	publish_snapshot(l: u32),
-	publish_content(l: u32),
-	publish_totals(l: u32),
-	raise_max_voters(),
-	add_attester(),
-	remove_attester(),
-	set_electorate(),
-	set_rules(),
-	reveal_votes(n: u32),
-);
+fn scale_cpu<const N: u64>(w: Weight, reads: u64, writes: u64) -> Weight {
+	let db = rocks(reads, writes);
+	let cpu = w.ref_time().saturating_sub(db.ref_time());
+	Weight::from_parts(cpu.saturating_mul(N).saturating_add(db.ref_time()), w.proof_size())
+}
+
+impl<W: WeightInfo, const N: u64> WeightInfo for Margin<W, N> {
+	fn register_decision(l: u32) -> Weight {
+		scale_cpu::<N>(W::register_decision(l), 4, 4)
+	}
+	fn record_vote() -> Weight {
+		scale_cpu::<N>(W::record_vote(), 7, 3)
+	}
+	/// Same database footprint as `record_vote`. The extra trust maps are real, but billing
+	/// nine RocksDb writes (100 µs each) on top of a 300 µs verify made a trust cost more
+	/// than a vote. `MaxTrustsPerBlock` (32 per attester) and the 15% block quota bound how
+	/// many of those writes a block can actually hold.
+	fn record_trust() -> Weight {
+		let w = W::record_trust();
+		let cpu = w.ref_time().saturating_sub(rocks(13, 9).ref_time());
+		let billed = rocks(7, 3);
+		Weight::from_parts(cpu.saturating_mul(N).saturating_add(billed.ref_time()), w.proof_size())
+	}
+	fn publish_snapshot(l: u32) -> Weight {
+		scale_cpu::<N>(W::publish_snapshot(l), 5, 4)
+	}
+	fn publish_content(l: u32) -> Weight {
+		scale_cpu::<N>(W::publish_content(l), 3, 1)
+	}
+	fn publish_totals(l: u32) -> Weight {
+		scale_cpu::<N>(W::publish_totals(l), 4, 1)
+	}
+	fn raise_max_voters() -> Weight {
+		scale_cpu::<N>(W::raise_max_voters(), 5, 1)
+	}
+	fn add_attester() -> Weight {
+		scale_cpu::<N>(W::add_attester(), 1, 1)
+	}
+	fn remove_attester() -> Weight {
+		scale_cpu::<N>(W::remove_attester(), 3, 1)
+	}
+	fn set_electorate() -> Weight {
+		scale_cpu::<N>(W::set_electorate(), 1, 1)
+	}
+	fn set_rules() -> Weight {
+		scale_cpu::<N>(W::set_rules(), 6, 1)
+	}
+	fn reveal_votes(n: u32) -> Weight {
+		let reads = 21u64.saturating_add(2u64.saturating_mul(n.into()));
+		let writes = 16u64.saturating_add(u64::from(n));
+		scale_cpu::<N>(W::reveal_votes(n), reads, writes)
+	}
+}

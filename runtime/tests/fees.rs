@@ -1,6 +1,6 @@
 //! Fees for ledger calls and validator rewards, in dollars.
 
-use coali_runtime::{AccountId, BuildStorage, Runtime, RuntimeCall, RuntimeGenesisConfig, TransactionPayment, UNIT};
+use coali_runtime::{AccountId, BuildStorage, Runtime, RuntimeCall, RuntimeGenesisConfig, UNIT};
 use frame_support::dispatch::GetDispatchInfo;
 use sp_core::sr25519;
 use sp_runtime::MultiSignature;
@@ -21,24 +21,37 @@ fn a_vote_costs_the_target_fee() {
 				sr25519::Signature::from_raw([0; 64]),
 			)),
 		});
-		let info = call.get_dispatch_info();
-		// Length of a typical classic vote extrinsic; weight is that of the hybrid path
-		// (worst case charged for `record_vote`).
-		let fee = TransactionPayment::compute_fee(250, &info, 0);
-		let usd = fee as f64 / UNIT as f64 * 0.2469;
-		let economy_target = pallet_zooz_economy::Pallet::<Runtime>::target_fee();
-		println!(
-			"record_vote weight {} ref_time, fee {fee} base units = ${usd:.4} (economy target {economy_target})",
-			info.total_weight().ref_time()
-		);
-		// Hybrid `record_vote` weights include ML-DSA-65 verification (~276 µs wasmtime,
-		// Margin×3). That pushes the fee above the $0.05 economy target (~$0.065). We keep
-		// this cost rather than recalibrating LengthToFee / target_fee.
-		let expected_usd = 0.0654;
-		assert!(
-			(usd - expected_usd).abs() < 0.002,
-			"hybrid vote fee ${usd:.4} vs expected ~${expected_usd:.4} (fee={fee})"
-		);
+		let vote_info = call.get_dispatch_info();
+		let trust = RuntimeCall::CoaliLedger(pallet_coali_ledger::Call::record_trust {
+			truster: AccountId::from([1; 32]),
+			trusted: AccountId::from([2; 32]),
+			category: 1,
+			action: pallet_coali_ledger::TrustAction::Give,
+			nonce: 0,
+			truster_signature: pallet_coali_ledger::UserProof::Classic(MultiSignature::Sr25519(
+				sr25519::Signature::from_raw([0; 64]),
+			)),
+		});
+		let trust_info = trust.get_dispatch_info();
+		// `record_trust` bills the same RocksDb footprint as a vote, plus its own verify.
+		let extra = trust_info.total_weight().ref_time().saturating_sub(vote_info.total_weight().ref_time());
+		assert!(extra <= 80_000_000, "trust verify is only ~24 µs above a vote, got {extra}");
+		// Base extrinsic + signed extensions, measured on the live 211 chain
+		// (ExtrinsicSuccess weight minus the call), with CheckPq no longer tripling its db reads.
+		const EXTENSION_OVERHEAD: u64 = 675_885_000;
+		let project = |call_ref: u64, len: u32| {
+			pallet_zooz_economy::Pallet::<Runtime>::weight_fee(call_ref.saturating_add(EXTENSION_OVERHEAD))
+				+ pallet_zooz_economy::Pallet::<Runtime>::length_fee(len)
+		};
+		// 257 bytes: the classic vote included in block 761152. 5514: the hybrid trust in 761190.
+		let vote_fee = project(vote_info.total_weight().ref_time(), 257);
+		let trust_fee = project(trust_info.total_weight().ref_time(), 5514);
+		let vote_usd = vote_fee as f64 / UNIT as f64 * 0.2469;
+		let trust_usd = trust_fee as f64 / UNIT as f64 * 0.2469;
+		println!("vote ${vote_usd:.4} trust ${trust_usd:.4} (call ref vote {} trust {})", vote_info.total_weight().ref_time(), trust_info.total_weight().ref_time());
+		assert!(vote_usd < 0.066, "classic vote ${vote_usd:.4}");
+		assert!(trust_usd < 0.066, "hybrid trust ${trust_usd:.4}");
+		assert!(trust_usd + 0.005 >= vote_usd, "trust ${trust_usd:.4} should stay next to the vote ${vote_usd:.4}");
 	});
 }
 

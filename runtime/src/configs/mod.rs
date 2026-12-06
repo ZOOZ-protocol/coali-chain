@@ -397,9 +397,8 @@ impl frame_support::traits::Get<u32> for SessionValidatorCount {
 }
 
 parameter_types! {
-	/// Calibrated so that a 250-byte `record_vote` (1,656M ref_time with the benchmarked weights
-	/// and their margin, plus the extrinsic base weight and the length fee) costs the target fee;
-	/// checked by runtime/tests/fees.rs.
+	/// One vote of reference weight costs `TargetFeeMicroUsd`. Checked by runtime/tests/fees.rs.
+	/// Hybrid proofs are longer than this; their extra bytes stop at `LENGTH_FEE_CAP`.
 	pub const ZoozReferenceWeight: u64 = 1_997_000_000;
 	pub const ZoozBlocksPerMonth: u32 = 30 * DAYS;
 }
