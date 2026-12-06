@@ -28,10 +28,19 @@ fn fee_follows_the_dollar() {
 		// ZOOZ worth 10x more: the fee in ZOOZ is 10x lower.
 		assert_ok!(ZoozEconomy::set_price(RuntimeOrigin::root(), 2_500_000));
 		assert_eq!(Economy::target_fee(), UNIT / 50);
-		// A 200-byte transaction adds about 10%. Bytes past the cap are not billed,
-		// so a 5.5 KB hybrid proof costs the same length fee as 512 bytes.
+		// Price is now 10× higher, so the target is UNIT/50. A 200-byte transaction is still
+		// about 10% of that. There is no global cap: 6 000 bytes cost 30× a 200-byte fee,
+		// and 100 KB is billed in full (100_000 / 2_000 = 50× the target).
 		assert_eq!(Economy::length_fee(200), UNIT / 500);
-		assert_eq!(Economy::length_fee(6_000), Economy::length_fee(crate::LENGTH_FEE_CAP));
+		assert_eq!(Economy::length_fee(6_000), Economy::length_fee(200) * 30);
+		assert_eq!(Economy::length_fee(100_000), Economy::target_fee() * 50);
+		let pq = 5_265u32;
+		let len = 5_522u32;
+		assert!(Economy::length_fee_split(len, pq) < Economy::length_fee(len));
+		assert_eq!(
+			Economy::length_fee_split(len, pq),
+			Economy::length_fee(len - pq) + Economy::pq_length_fee(pq)
+		);
 	});
 }
 

@@ -1,9 +1,80 @@
 //! Fees for ledger calls and validator rewards, in dollars.
 
-use coali_runtime::{AccountId, BuildStorage, Runtime, RuntimeCall, RuntimeGenesisConfig, UNIT};
+use codec::Encode;
+use coali_runtime::{
+	fee_after_pq_discount, AccountId, BuildStorage, Runtime, RuntimeCall, RuntimeGenesisConfig, Signature,
+	TxExtension, UncheckedExtrinsic, UNIT,
+};
 use frame_support::dispatch::GetDispatchInfo;
+use pallet_coali_ledger::UserProof;
 use sp_core::sr25519;
-use sp_runtime::MultiSignature;
+use sp_runtime::{traits::TransactionExtension, MultiSignature};
+
+fn usd(fee: u128) -> f64 {
+	fee as f64 / UNIT as f64 * 0.2469
+}
+
+fn classic_proof() -> UserProof<MultiSignature> {
+	UserProof::Classic(MultiSignature::Sr25519(sr25519::Signature::from_raw([0; 64])))
+}
+
+fn hybrid_proof() -> UserProof<MultiSignature> {
+	let pk = pallet_coali_ledger::MlDsa65Public::try_from(vec![1u8; pallet_coali_ledger::ML_DSA_65_PK_LEN])
+		.expect("pk length");
+	let sig = pallet_coali_ledger::MlDsa65Signature::try_from(vec![2u8; pallet_coali_ledger::ML_DSA_65_SIG_LEN])
+		.expect("sig length");
+	UserProof::Hybrid { classic: MultiSignature::Sr25519(sr25519::Signature::from_raw([0; 64])), mldsa_pk: pk, mldsa_sig: sig }
+}
+
+fn extensions(pq: pallet_pq_keys::CheckPqSignature<Runtime>) -> TxExtension {
+	(
+		frame_system::AuthorizeCall::<Runtime>::new(),
+		frame_system::CheckNonZeroSender::<Runtime>::new(),
+		frame_system::CheckSpecVersion::<Runtime>::new(),
+		frame_system::CheckTxVersion::<Runtime>::new(),
+		pq,
+		frame_system::CheckGenesis::<Runtime>::new(),
+		frame_system::CheckEra::<Runtime>::from(sp_runtime::generic::Era::immortal()),
+		frame_system::CheckNonce::<Runtime>::from(0u32),
+		frame_system::CheckWeight::<Runtime>::new(),
+		coali_runtime::ChargeTransactionPayment::from(0),
+		frame_metadata_hash_extension::CheckMetadataHash::<Runtime>::new(false),
+		frame_system::WeightReclaim::<Runtime>::new(),
+	)
+}
+
+struct Quoted {
+	len: u32,
+	pq: u32,
+	weight: u64,
+	fee: u128,
+}
+
+fn quote(call: RuntimeCall, pq: pallet_pq_keys::CheckPqSignature<Runtime>) -> Quoted {
+	let expected_pq = coali_runtime::call_pq_bytes(&call)
+		.saturating_add(pallet_pq_keys::pq_signature_bytes(&pq.mldsa_sig));
+	let ext = extensions(pq);
+	let xt = UncheckedExtrinsic::new_signed(
+		call.clone(),
+		AccountId::from([9u8; 32]).into(),
+		Signature::Sr25519(sr25519::Signature::from_raw([1u8; 64])),
+		ext.clone(),
+	);
+	let len = xt.encoded_size() as u32;
+	let info = xt.get_dispatch_info();
+	let pq_bytes = coali_runtime::extrinsic_pq_bytes(&xt);
+	assert_eq!(pq_bytes, expected_pq, "call walk and CheckPq signature must be the bytes the fee discounts");
+	// What `validate` will add on top of the call: CheckPq stores this before Charge runs.
+	assert_eq!(ext.weight(&call).ref_time(), info.extension_weight.ref_time());
+	let full = pallet_transaction_payment::Pallet::<Runtime>::compute_fee(len, &info, 0);
+	let fee = fee_after_pq_discount(full, len, pq_bytes, info.pays_fee);
+	Quoted { len, pq: pq_bytes, weight: info.total_weight().ref_time(), fee }
+}
+
+#[test]
+fn charge_extension_encodes_as_a_compact_tip() {
+	assert_eq!(coali_runtime::ChargeTransactionPayment::from(0u128).encode(), codec::Compact(0u128).encode());
+}
 
 #[test]
 fn a_vote_costs_the_target_fee() {
@@ -12,46 +83,106 @@ fn a_vote_costs_the_target_fee() {
 	g.zooz_economy.target_fee_micro_usd = 50_000;
 	let mut ext: sp_io::TestExternalities = g.build_storage().unwrap().into();
 	ext.execute_with(|| {
-		let call = RuntimeCall::CoaliLedger(pallet_coali_ledger::Call::record_vote {
+		let none = || pallet_pq_keys::CheckPqSignature::<Runtime>::new();
+		let vote = RuntimeCall::CoaliLedger(pallet_coali_ledger::Call::record_vote {
 			decision_id: [0; 16],
 			voter: AccountId::from([0; 32]),
 			commitment: [0; 32],
 			kind: pallet_coali_ledger::VoteKind::Direct,
-			voter_signature: pallet_coali_ledger::UserProof::Classic(MultiSignature::Sr25519(
-				sr25519::Signature::from_raw([0; 64]),
-			)),
+			voter_signature: classic_proof(),
 		});
-		let vote_info = call.get_dispatch_info();
+		let hybrid_vote = RuntimeCall::CoaliLedger(pallet_coali_ledger::Call::record_vote {
+			decision_id: [0; 16],
+			voter: AccountId::from([0; 32]),
+			commitment: [0; 32],
+			kind: pallet_coali_ledger::VoteKind::Direct,
+			voter_signature: hybrid_proof(),
+		});
 		let trust = RuntimeCall::CoaliLedger(pallet_coali_ledger::Call::record_trust {
 			truster: AccountId::from([1; 32]),
 			trusted: AccountId::from([2; 32]),
 			category: 1,
-			action: pallet_coali_ledger::TrustAction::Give,
-			nonce: 0,
-			truster_signature: pallet_coali_ledger::UserProof::Classic(MultiSignature::Sr25519(
-				sr25519::Signature::from_raw([0; 64]),
-			)),
+			action: pallet_coali_ledger::TrustAction::Revoke,
+			nonce: 1,
+			truster_signature: hybrid_proof(),
 		});
-		let trust_info = trust.get_dispatch_info();
-		// `record_trust` bills the same RocksDb footprint as a vote, plus its own verify.
-		let extra = trust_info.total_weight().ref_time().saturating_sub(vote_info.total_weight().ref_time());
-		assert!(extra <= 80_000_000, "trust verify is only ~24 µs above a vote, got {extra}");
-		// Base extrinsic + signed extensions, measured on the live 211 chain
-		// (ExtrinsicSuccess weight minus the call), with CheckPq no longer tripling its db reads.
-		const EXTENSION_OVERHEAD: u64 = 675_885_000;
-		let project = |call_ref: u64, len: u32| {
-			pallet_zooz_economy::Pallet::<Runtime>::weight_fee(call_ref.saturating_add(EXTENSION_OVERHEAD))
-				+ pallet_zooz_economy::Pallet::<Runtime>::length_fee(len)
-		};
-		// 257 bytes: the classic vote included in block 761152. 5514: the hybrid trust in 761190.
-		let vote_fee = project(vote_info.total_weight().ref_time(), 257);
-		let trust_fee = project(trust_info.total_weight().ref_time(), 5514);
-		let vote_usd = vote_fee as f64 / UNIT as f64 * 0.2469;
-		let trust_usd = trust_fee as f64 / UNIT as f64 * 0.2469;
-		println!("vote ${vote_usd:.4} trust ${trust_usd:.4} (call ref vote {} trust {})", vote_info.total_weight().ref_time(), trust_info.total_weight().ref_time());
-		assert!(vote_usd < 0.066, "classic vote ${vote_usd:.4}");
-		assert!(trust_usd < 0.066, "hybrid trust ${trust_usd:.4}");
-		assert!(trust_usd + 0.005 >= vote_usd, "trust ${trust_usd:.4} should stay next to the vote ${vote_usd:.4}");
+		let transfer = RuntimeCall::Balances(pallet_balances::Call::transfer_keep_alive {
+			dest: AccountId::from([3u8; 32]).into(),
+			value: UNIT,
+		});
+		let remark = RuntimeCall::System(frame_system::Call::remark { remark: vec![0u8; 100_000] });
+		let pq_sig = pallet_pq_keys::MlDsa65Signature::try_from(vec![4u8; pallet_pq_keys::ML_DSA_65_SIG_LEN])
+			.expect("sig length");
+
+		let classic = quote(vote, none());
+		let hybrid = quote(hybrid_vote, none());
+		let trust = quote(trust, none());
+		let plain = quote(transfer.clone(), none());
+		let with_pq = quote(transfer, pallet_pq_keys::CheckPqSignature::<Runtime>::from_signature(pq_sig));
+		let remark = quote(remark, none());
+
+		let length_fee = pallet_zooz_economy::Pallet::<Runtime>::length_fee;
+		let length_fee_split = pallet_zooz_economy::Pallet::<Runtime>::length_fee_split;
+		println!(
+			"classic vote ${:.4} len {} pq {} weight {}",
+			usd(classic.fee), classic.len, classic.pq, classic.weight
+		);
+		println!(
+			"hybrid vote  ${:.4} len {} pq {} weight {}",
+			usd(hybrid.fee), hybrid.len, hybrid.pq, hybrid.weight
+		);
+		println!(
+			"hybrid trust ${:.4} len {} pq {} weight {}",
+			usd(trust.fee), trust.len, trust.pq, trust.weight
+		);
+		println!(
+			"transfer     ${:.4} len {} pq {} weight {}",
+			usd(plain.fee), plain.len, plain.pq, plain.weight
+		);
+		println!(
+			"transfer+PQ  ${:.4} len {} pq {} weight {}",
+			usd(with_pq.fee), with_pq.len, with_pq.pq, with_pq.weight
+		);
+		println!(
+			"remark 100KB ${:.4} len {} pq {} weight {} length-fee ${:.4}",
+			usd(remark.fee),
+			remark.len,
+			remark.pq,
+			remark.weight,
+			usd(length_fee(remark.len))
+		);
+
+		assert_eq!(classic.pq, 0, "a classic vote has no post-quantum bytes");
+		assert!(classic.pq < hybrid.pq, "the hybrid proof is the discounted part");
+		assert!(hybrid.pq > 5_000, "ML-DSA pk+sig is about 5.3 KB, got {}", hybrid.pq);
+		assert_eq!(trust.pq, hybrid.pq, "a hybrid trust carries the same proof");
+		assert!(with_pq.pq > 3_000, "CheckPqSignature is an ML-DSA signature");
+		assert_eq!(remark.pq, 0, "a remark has no post-quantum bytes");
+		assert_eq!(plain.pq, 0);
+
+		let classic_usd = usd(classic.fee);
+		let hybrid_usd = usd(hybrid.fee);
+		let trust_usd = usd(trust.fee);
+		// Classic stays on the $0.05 target plus a short extrinsic. Hybrid adds about two cents.
+		assert!(classic_usd > 0.04 && classic_usd < 0.07, "classic ${classic_usd:.4}");
+		assert!((hybrid_usd - 0.077).abs() < 0.002, "hybrid vote ${hybrid_usd:.4}");
+		assert!((trust_usd - hybrid_usd).abs() < 0.015, "trust ${trust_usd:.4} vote ${hybrid_usd:.4}");
+		assert!(hybrid_usd > classic_usd, "the post-quantum proof is not free");
+
+		// No global cap: the 100 KB remark pays the full per-byte rate, orders of magnitude
+		// above a vote, and the same fee `compute_fee` quotes before any discount.
+		assert!(remark.len > 100_000);
+		assert_eq!(length_fee_split(remark.len, remark.pq), length_fee(remark.len));
+		assert!(length_fee(remark.len) > length_fee(512) * 40);
+		assert!(usd(remark.fee) > 2.0, "remark ${:.4}", usd(remark.fee));
+
+		// The PQ signature on a transfer is discounted, so it costs less than billing those
+		// bytes at the full rate, and more than the same transfer without them.
+		let full_pq_len = length_fee(with_pq.len);
+		let split_pq_len = length_fee_split(with_pq.len, with_pq.pq);
+		assert!(split_pq_len < full_pq_len);
+		assert!(with_pq.fee > plain.fee);
+		assert!(usd(with_pq.fee) < usd(plain.fee) + 0.05, "PQ transfer ${:.4}", usd(with_pq.fee));
 	});
 }
 

@@ -34,7 +34,7 @@ use sp_api::impl_runtime_apis;
 use sp_consensus_aura::sr25519::AuthorityId as AuraId;
 use sp_core::{crypto::KeyTypeId, OpaqueMetadata};
 use sp_runtime::{
-	traits::{Block as BlockT, NumberFor},
+	traits::{Block as BlockT, ExtrinsicLike, NumberFor},
 	transaction_validity::{TransactionSource, TransactionValidity},
 	ApplyExtrinsicResult,
 };
@@ -184,13 +184,28 @@ impl_runtime_apis! {
 			uxt: <Block as BlockT>::Extrinsic,
 			len: u32,
 		) -> pallet_transaction_payment_rpc_runtime_api::RuntimeDispatchInfo<Balance> {
-			TransactionPayment::query_info(uxt, len)
+			let pq = if uxt.is_bare() { 0 } else { super::extrinsic_pq_bytes(&uxt) };
+			let mut info = TransactionPayment::query_info(uxt, len);
+			if pq > 0 {
+				info.partial_fee = info.partial_fee.saturating_sub(
+					pallet_zooz_economy::Pallet::<Runtime>::pq_length_discount(len, pq),
+				);
+			}
+			info
 		}
 		fn query_fee_details(
 			uxt: <Block as BlockT>::Extrinsic,
 			len: u32,
 		) -> pallet_transaction_payment::FeeDetails<Balance> {
-			TransactionPayment::query_fee_details(uxt, len)
+			let pq = if uxt.is_bare() { 0 } else { super::extrinsic_pq_bytes(&uxt) };
+			let mut details = TransactionPayment::query_fee_details(uxt, len);
+			if pq > 0 {
+				if let Some(inclusion) = details.inclusion_fee.as_mut() {
+					let discount = pallet_zooz_economy::Pallet::<Runtime>::pq_length_discount(len, pq);
+					inclusion.len_fee = inclusion.len_fee.saturating_sub(discount);
+				}
+			}
+			details
 		}
 		fn query_weight_to_fee(weight: Weight) -> Balance {
 			TransactionPayment::weight_to_fee(weight)
@@ -207,13 +222,28 @@ impl_runtime_apis! {
 			call: RuntimeCall,
 			len: u32,
 		) -> pallet_transaction_payment::RuntimeDispatchInfo<Balance> {
-			TransactionPayment::query_call_info(call, len)
+			let pq = super::call_pq_bytes(&call);
+			let mut info = TransactionPayment::query_call_info(call, len);
+			if pq > 0 {
+				info.partial_fee = info.partial_fee.saturating_sub(
+					pallet_zooz_economy::Pallet::<Runtime>::pq_length_discount(len, pq),
+				);
+			}
+			info
 		}
 		fn query_call_fee_details(
 			call: RuntimeCall,
 			len: u32,
 		) -> pallet_transaction_payment::FeeDetails<Balance> {
-			TransactionPayment::query_call_fee_details(call, len)
+			let pq = super::call_pq_bytes(&call);
+			let mut details = TransactionPayment::query_call_fee_details(call, len);
+			if pq > 0 {
+				if let Some(inclusion) = details.inclusion_fee.as_mut() {
+					let discount = pallet_zooz_economy::Pallet::<Runtime>::pq_length_discount(len, pq);
+					inclusion.len_fee = inclusion.len_fee.saturating_sub(discount);
+				}
+			}
+			details
 		}
 		fn query_weight_to_fee(weight: Weight) -> Balance {
 			TransactionPayment::weight_to_fee(weight)

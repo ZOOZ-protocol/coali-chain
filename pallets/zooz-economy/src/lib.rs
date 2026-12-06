@@ -37,9 +37,13 @@ use sp_runtime::traits::{DispatchInfoOf, PostDispatchInfoOf};
 
 pub type CreditOf<T> = Credit<<T as frame_system::Config>::AccountId, <T as Config>::Currency>;
 
-/// Length fee stops growing past this many bytes. A hybrid ML-DSA proof is about 5.5 KB;
-/// billing all of it at `target/2000` per byte cost more than the vote the fee is pegged to.
-pub const LENGTH_FEE_CAP: u32 = 512;
+/// Per-byte divisor for ML-DSA material only: `mldsa_pk`, `mldsa_sig`, the key and signatures
+/// of `register_pq_key`, and the `CheckPqSignature` extension. Every other byte is billed at
+/// `target_fee / 2000` (about 10% of the target for 200 bytes). 12_500 is calibrated so a hybrid
+/// vote, whose proof is about 5.3 KB, lands near $0.077 at the testnet price in
+/// `runtime/tests/fees.rs` — the classic vote plus about two cents for the post-quantum proof.
+/// A `remark` of any size pays the full rate on every byte.
+pub const PQ_LENGTH_DIVISOR: u128 = 12_500;
 
 #[frame_support::pallet]
 pub mod pallet {
@@ -458,14 +462,27 @@ pub mod pallet {
 			Self::target_fee().saturating_mul(ref_time as u128) / (T::ReferenceWeight::get().max(1) as u128)
 		}
 
-		/// About 10% of the target fee for a 200-byte transaction.
-		///
-		/// Bytes past [`LENGTH_FEE_CAP`] are not billed. A hybrid ML-DSA proof is about
-		/// 5.5 KB; charging every byte priced that proof at ~2.8× the target fee, on top
-		/// of the weight. A short vote (under the cap) keeps the previous per-byte rate.
+		/// About 10% of the target fee for a 200-byte transaction. Every byte is billed.
+		/// A 2 MiB remark pays this rate on its whole length.
 		pub fn length_fee(len: u32) -> u128 {
-			let billed = len.min(LENGTH_FEE_CAP);
-			Self::target_fee().saturating_mul(billed as u128) / 2_000
+			Self::target_fee().saturating_mul(len as u128) / 2_000
+		}
+
+		/// Reduced rate for post-quantum proof bytes. See [`PQ_LENGTH_DIVISOR`].
+		pub fn pq_length_fee(pq_bytes: u32) -> u128 {
+			Self::target_fee().saturating_mul(pq_bytes as u128) / PQ_LENGTH_DIVISOR
+		}
+
+		/// Full rate on `len - pq_bytes`, reduced rate on the post-quantum bytes.
+		/// `pq_bytes` is capped at `len` so a quote can never go below the weight fee.
+		pub fn length_fee_split(len: u32, pq_bytes: u32) -> u128 {
+			let pq = pq_bytes.min(len);
+			Self::length_fee(len.saturating_sub(pq)).saturating_add(Self::pq_length_fee(pq))
+		}
+
+		/// How much [`length_fee`] overcharges when `pq_bytes` of `len` are post-quantum material.
+		pub fn pq_length_discount(len: u32, pq_bytes: u32) -> u128 {
+			Self::length_fee(len).saturating_sub(Self::length_fee_split(len, pq_bytes))
 		}
 
 		/// Highest block reward at block `n`, after halvings.

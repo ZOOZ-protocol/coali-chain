@@ -56,6 +56,41 @@ pub type MlDsa65Public =
 pub type MlDsa65Signature =
 	frame_support::BoundedVec<u8, frame_support::traits::ConstU32<{ ML_DSA_65_SIG_LEN as u32 }>>;
 
+/// Encoded size of a `CheckPqSignature` ML-DSA signature, or 0 when the extension carries none.
+/// `ChargeTransactionPayment` reads [`extension_pq_bytes`], which [`CheckPqSignature::validate`]
+/// sets from this before it runs (the extension sits earlier in the tuple).
+pub fn pq_signature_bytes(sig: &Option<MlDsa65Signature>) -> u32 {
+	sig.as_ref().map(|s| s.encoded_size() as u32).unwrap_or(0)
+}
+
+#[cfg(feature = "std")]
+std::thread_local! {
+	static EXTENSION_PQ_BYTES: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
+
+#[cfg(not(feature = "std"))]
+static EXTENSION_PQ_BYTES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Bytes of the `CheckPqSignature` currently being validated. Zero until that extension's
+/// `validate` runs, which is before the fee extension.
+pub fn extension_pq_bytes() -> u32 {
+	#[cfg(feature = "std")]
+	{
+		EXTENSION_PQ_BYTES.with(|c| c.get())
+	}
+	#[cfg(not(feature = "std"))]
+	{
+		EXTENSION_PQ_BYTES.load(core::sync::atomic::Ordering::Relaxed)
+	}
+}
+
+pub(crate) fn set_extension_pq_bytes(n: u32) {
+	#[cfg(feature = "std")]
+	EXTENSION_PQ_BYTES.with(|c| c.set(n));
+	#[cfg(not(feature = "std"))]
+	EXTENSION_PQ_BYTES.store(n, core::sync::atomic::Ordering::Relaxed);
+}
+
 /// Verify an ML-DSA-65 signature over `message` (empty NIST context).
 pub fn verify_ml_dsa_65(
 	pk_bytes: &[u8; ML_DSA_65_PK_LEN],
@@ -282,6 +317,11 @@ where
 		(ValidTransaction, Self::Val, <T::RuntimeCall as Dispatchable>::RuntimeOrigin),
 		TransactionValidityError,
 	> {
+		// Counted even when this extension then accepts without verifying: the bytes are in
+		// the extrinsic either way. Must run before every return so a previous extrinsic
+		// cannot leak its size into this one.
+		set_extension_pq_bytes(pq_signature_bytes(&self.mldsa_sig));
+
 		let Ok(who) = frame_system::ensure_signed(origin.clone()) else {
 			return Ok((ValidTransaction::default(), (), origin));
 		};

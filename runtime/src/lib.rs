@@ -6,7 +6,9 @@ include!(concat!(env!("OUT_DIR"), "/wasm_binary.rs"));
 pub mod apis;
 #[cfg(feature = "runtime-benchmarks")]
 mod benchmarks;
+mod charge;
 pub mod configs;
+mod pq_fee;
 #[cfg(feature = "pq-poc")]
 pub mod pq_poc;
 
@@ -21,7 +23,9 @@ use sp_runtime::{
 use sp_version::NativeVersion;
 use sp_version::RuntimeVersion;
 
+pub use charge::ChargeTransactionPayment;
 pub use frame_system::Call as SystemCall;
+pub use pq_fee::{call_pq_bytes, extrinsic_pq_bytes, fee_after_pq_discount};
 pub use pallet_balances::Call as BalancesCall;
 pub use pallet_timestamp::Call as TimestampCall;
 #[cfg(any(feature = "std", test))]
@@ -71,7 +75,9 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	//   `spec_version`, and `authoring_version` are the same between Wasm and native.
 	// This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
 	//   the compatible custom types.
-	spec_version: 212,
+	// 212 (global length cap) was tagged runtime-211-rc3 and never setCoded.
+	// 213 bills ML-DSA bytes at a reduced rate and every other byte at the full per-byte rate.
+	spec_version: 213,
 	impl_version: 1,
 	apis: apis::RUNTIME_API_VERSIONS,
 	// 4: TxExtension adds CheckPqSignature (durable ML-DSA-65 account keys).
@@ -165,7 +171,7 @@ pub type TxExtension = (
 	frame_system::CheckEra<Runtime>,
 	frame_system::CheckNonce<Runtime>,
 	frame_system::CheckWeight<Runtime>,
-	pallet_transaction_payment::ChargeTransactionPayment<Runtime>,
+	ChargeTransactionPayment,
 	frame_metadata_hash_extension::CheckMetadataHash<Runtime>,
 	frame_system::WeightReclaim<Runtime>,
 );
