@@ -1,0 +1,68 @@
+[package]
+name = "coali-fuzz"
+version = "0.0.0"
+authors = ["ZOOZ Protocol"]
+publish = false
+edition = "2021"
+license = "BUSL-1.1"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Own workspace root so nightly/libFuzzer stays out of the main coali-chain workspace.
+# Path deps point at sibling crates; we do not edit those crates.
+[workspace]
+members = ["."]
+resolver = "2"
+
+[dependencies]
+libfuzzer-sys = "0.4"
+codec = { version = "3.7.5", default-features = false, features = ["derive"], package = "parity-scale-codec" }
+scale-info = { version = "2.11.6", default-features = false, features = ["derive"] }
+frame-support = { git = "https://github.com/paritytech/polkadot-sdk.git", tag = "polkadot-stable2606-3", default-features = false }
+frame-system = { git = "https://github.com/paritytech/polkadot-sdk.git", tag = "polkadot-stable2606-3", default-features = false }
+sp-core = { git = "https://github.com/paritytech/polkadot-sdk.git", tag = "polkadot-stable2606-3", default-features = true }
+sp-io = { git = "https://github.com/paritytech/polkadot-sdk.git", tag = "polkadot-stable2606-3", default-features = true }
+sp-runtime = { git = "https://github.com/paritytech/polkadot-sdk.git", tag = "polkadot-stable2606-3", default-features = true }
+pallet-utility = { git = "https://github.com/paritytech/polkadot-sdk.git", tag = "polkadot-stable2606-3", default-features = true }
+fips204 = { version = "0.5.0", default-features = false, features = ["ml-dsa-65", "default-rng"] }
+pallet-coali-ledger = { path = "../pallets/coali-ledger", default-features = true }
+pallet-pq-keys = { path = "../pallets/pq-keys", default-features = true }
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "parse_tally"
+path = "fuzz_targets/parse_tally.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "user_proof_scale"
+path = "fuzz_targets/user_proof_scale.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "verify_ml_dsa_65"
+path = "fuzz_targets/verify_ml_dsa_65.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "register_pq_key"
+path = "fuzz_targets/register_pq_key.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "check_pq_signature"
+path = "fuzz_targets/check_pq_signature.rs"
+test = false
+doc = false
+bench = false

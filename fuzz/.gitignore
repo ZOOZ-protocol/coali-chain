@@ -1,0 +1,9 @@
+target/
+logs/
+*.nohup.out
+**/crash-*
+**/leak-*
+**/timeout-*
+**/oom-*
+false-positive-*
+artifacts/**/false-positive-*
