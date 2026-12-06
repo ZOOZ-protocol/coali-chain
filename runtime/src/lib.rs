@@ -152,7 +152,9 @@ pub type BlockId = generic::BlockId<Block>;
 /// The `TransactionExtension` to the basic transaction logic.
 ///
 /// `CheckPqSignature` sits before `CheckGenesis` so genesis (and later era/nonce/…)
-/// are part of the ML-DSA inherited implication. See `docs/pq/DEPLOY-ORDER.md`.
+/// are part of the ML-DSA inherited implication, and **before** `CheckWeight` /
+/// `ChargeTransactionPayment` so an invalid ML-DSA proof is rejected in the tx
+/// pool with no fee. See `docs/pq/DEPLOY-ORDER.md`.
 pub type TxExtension = (
 	frame_system::AuthorizeCall<Runtime>,
 	frame_system::CheckNonZeroSender<Runtime>,
@@ -167,6 +169,22 @@ pub type TxExtension = (
 	frame_metadata_hash_extension::CheckMetadataHash<Runtime>,
 	frame_system::WeightReclaim<Runtime>,
 );
+
+#[cfg(test)]
+mod tx_extension_order_tests {
+	//! Compile-time documentation: CheckPq must stay ahead of weight/fees.
+	#[test]
+	fn check_pq_is_before_weight_and_payment() {
+		let name = core::any::type_name::<crate::TxExtension>();
+		let pq = name.find("CheckPqSignature").expect("CheckPqSignature in TxExtension");
+		let weight = name.find("CheckWeight").expect("CheckWeight in TxExtension");
+		let pay = name
+			.find("ChargeTransactionPayment")
+			.expect("ChargeTransactionPayment in TxExtension");
+		assert!(pq < weight, "CheckPqSignature must precede CheckWeight");
+		assert!(pq < pay, "CheckPqSignature must precede ChargeTransactionPayment");
+	}
+}
 
 /// Unchecked extrinsic type as expected by this runtime.
 pub type UncheckedExtrinsic =

@@ -38,3 +38,23 @@ ML-DSA signature covers the whole batch.
   Generate with `node relayer/generate-mldsa-seeds.mjs` → `deploy/secrets/` (gitignored).
 - Register after deploy: `node --env-file=… relayer/register-pq-keys.mjs`
 - Local e2e (no outbox): `scripts/e2e/pq-local.mjs` against `scripts/local-net.sh`
+
+## Replay protection (`ChainTag`)
+
+Every PQ-signed payload binds an 8-byte `ChainTag` (runtime const, testnet =
+`coali-01`):
+
+| Payload | Tag location |
+|---|---|
+| `coali/vote/v2` | SCALE field after context |
+| `coali/trust/v2` | SCALE field after context |
+| `coali/pq-register/v1` | SCALE field after context |
+| `CheckPqSignature` | `blake2_256(SCALE(ChainTag ‖ inherited_implication))`; the implication also includes `CheckGenesis` (genesis hash), era, nonce, … |
+
+A signature from another chain (wrong tag or wrong genesis) fails verify.
+
+**Mainnet MUST use a different `ChainTag` than the testnet** (and a different
+genesis). Reusing `coali-01` on mainnet would let a testnet PQ signature verify
+against the same account payload shape if genesis were ever shared or forked
+carelessly. Change `CoaliChainTag` in `runtime/src/configs/mod.rs` before any
+mainnet genesis build.

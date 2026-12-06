@@ -208,6 +208,58 @@ fn extension_requires_sig_when_registered_and_accepts_valid() {
 	});
 }
 
+/// Invalid ML-DSA is a `validate` (`BadProof`) failure — the path the tx pool
+/// uses — not a dispatch/`prepare` failure. Combined with
+/// `runtime::tx_extension_order_tests` (CheckPq before CheckWeight /
+/// ChargeTransactionPayment) and FRAME's left-to-right extension tuple, a bad
+/// proof never reaches fee or weight accounting.
+#[test]
+fn invalid_mldsa_rejected_at_validate_not_prepare() {
+	new_test_ext().execute_with(|| {
+		let (pk, sk) = mldsa_keypair();
+		register_signed("Alice", &pk, &sk, None);
+		let who = account(&pair("Alice"));
+		let call = remark_call(b"fee?".to_vec());
+		let implication = TxBaseImplication(&call);
+		let msg = extension_message(&ChainTag::get(), &implication);
+		let mut bad = sk.try_sign(&msg, &[]).expect("sign");
+		bad[0] ^= 0xff;
+
+		let ext = CheckPqSignature::<Test>::from_signature(bv_sig(&bad));
+		let info = call.get_dispatch_info();
+		let origin = RuntimeOrigin::signed(who);
+		let err = TransactionExtension::validate(
+			&ext,
+			origin.clone(),
+			&call,
+			&info,
+			call.encode().len(),
+			(),
+			&TxBaseImplication(&call),
+			TransactionSource::External,
+		)
+		.err()
+		.expect("invalid ML-DSA must fail validate");
+		assert!(matches!(
+			err,
+			TransactionValidityError::Invalid(InvalidTransaction::BadProof)
+		));
+		// prepare is only invoked after a successful validate in FRAME's pipeline.
+		assert!(
+			TransactionExtension::prepare(
+				ext,
+				(),
+				&origin,
+				&call,
+				&info,
+				call.encode().len(),
+			)
+			.is_ok(),
+			"prepare itself is a no-op; rejection must come from validate"
+		);
+	});
+}
+
 #[test]
 fn extension_noop_without_registered_key() {
 	new_test_ext().execute_with(|| {

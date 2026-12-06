@@ -69,8 +69,12 @@ parameter_types! {
 		Weight::from_parts(2u64 * WEIGHT_REF_TIME_PER_SECOND, u64::MAX),
 		NORMAL_DISPATCH_RATIO,
 	);
+	/// Cap block size for hybrid PQ votes (~5.5 KiB each: ML-DSA-65 pk+sig in UserProof).
+	/// At 5 MiB, ~900 operational hybrid votes fit and hurt propagation on a 4-node
+	/// testnet (6 s slots). 2 MiB ≈ 360 hybrid votes / block — enough for the
+	/// operational lane weight, safe for EU Hetzner links. Normal stays at 75%.
 	pub RuntimeBlockLength: BlockLength = BlockLength::builder()
-		.max_length(5 * 1024 * 1024)
+		.max_length(2 * 1024 * 1024)
 		.modify_max_length_for_class(DispatchClass::Normal, |m| *m = NORMAL_DISPATCH_RATIO * *m)
 		.build();
 	pub const SS58Prefix: u8 = 42;
