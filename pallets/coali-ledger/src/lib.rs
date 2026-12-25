@@ -111,6 +111,10 @@ pub const VOTE_CONTEXT_V2: &[u8] = b"coali/vote/v2";
 /// Hybrid trust context: same trust fields as v1, plus `blake2_256(mldsa_pk)`.
 pub const TRUST_CONTEXT_V2: &[u8] = b"coali/trust/v2";
 pub const VOTE_LOG_CONTEXT: &[u8] = b"coali/votelog/v1";
+/// Ticket signed by a certified identity attester for one vote.
+pub const CERTIFIED_VOTE_TICKET_CONTEXT: &[u8] = b"zooz/ticket/vote/v1";
+/// Ticket signed by a certified identity attester for one trust.
+pub const CERTIFIED_TRUST_TICKET_CONTEXT: &[u8] = b"zooz/ticket/trust/v1";
 /// Merkle scheme of snapshots published from runtime 204: leaf = blake2(0x00 ‖ voter ‖
 /// commitment), node = blake2(0x01 ‖ left ‖ right). Older snapshots used version 1 (no prefix).
 pub const MERKLE_VERSION: u8 = 2;
@@ -291,7 +295,7 @@ pub mod pallet {
 	use alloc::vec::Vec;
 	use frame_support::{
 		pallet_prelude::*,
-		traits::UnixTime,
+		traits::{Contains, UnixTime},
 	};
 	use frame_system::pallet_prelude::*;
 	use sp_runtime::traits::{IdentifyAccount, Verify};
@@ -362,6 +366,52 @@ pub mod pallet {
 		pub recorded_at: BlockNumber,
 	}
 
+	/// Certified ticket attached to one vote. No KYC address, no person code, no person country.
+	#[derive(Encode, Decode, DecodeWithMemTracking, Clone, PartialEq, Eq, Debug, TypeInfo, MaxEncodedLen)]
+	pub struct CertifiedVoteTicket<AccountId, Signature> {
+		pub nullifier: Hash32,
+		pub level: u8,
+		pub over_18: bool,
+		pub attester: AccountId,
+		/// Country this vote counts for, if any. Not the person's stored KYC country.
+		pub counts_for_country: Option<Country>,
+		pub signature: UserProof<Signature>,
+	}
+
+	/// Certified ticket attached to one trust.
+	#[derive(Encode, Decode, DecodeWithMemTracking, Clone, PartialEq, Eq, Debug, TypeInfo, MaxEncodedLen)]
+	pub struct CertifiedTrustTicket<AccountId, Signature> {
+		pub nullifier: Hash32,
+		pub level: u8,
+		pub over_18: bool,
+		pub attester: AccountId,
+		pub counts_for_country: Option<Country>,
+		pub signature: UserProof<Signature>,
+	}
+
+	/// Stored certified vote tags. The ticket signature is not kept.
+	#[derive(Encode, Decode, Clone, PartialEq, Eq, Debug, TypeInfo, MaxEncodedLen)]
+	pub struct CertifiedVoteRecord<AccountId> {
+		pub nullifier: Hash32,
+		pub level: u8,
+		pub over_18: bool,
+		pub attester: AccountId,
+		pub counts_for_country: Option<Country>,
+		/// Level weight in thousandths: 3 → 1000, 2 → 800, 1 → 600.
+		pub weight_millis: u32,
+	}
+
+	/// Stored certified trust tags.
+	#[derive(Encode, Decode, Clone, PartialEq, Eq, Debug, TypeInfo, MaxEncodedLen)]
+	pub struct CertifiedTrustRecord<AccountId> {
+		pub nullifier: Hash32,
+		pub level: u8,
+		pub over_18: bool,
+		pub attester: AccountId,
+		pub counts_for_country: Option<Country>,
+		pub weight_millis: u32,
+	}
+
 	#[derive(Encode, Decode, Clone, PartialEq, Eq, Debug, TypeInfo, MaxEncodedLen)]
 	pub struct SnapshotInfo<BlockNumber> {
 		pub merkle_root: Hash32,
@@ -426,8 +476,9 @@ pub mod pallet {
 	/// 1: the storage layout of runtime 204; 2: categories and trust counted per category
 	/// (runtime 207); 3: positions carry a country; 4: lookup registry and IL on the
 	/// original 12 positions. The public catalog is added afterwards in sudo batches.
+	/// 5: existing votes and trusts enter the uncertified counts (runtime 217).
 	/// See `migrations`.
-	pub(crate) const STORAGE_VERSION: StorageVersion = StorageVersion::new(4);
+	pub(crate) const STORAGE_VERSION: StorageVersion = StorageVersion::new(5);
 
 	#[pallet::pallet]
 	#[pallet::storage_version(STORAGE_VERSION)]
@@ -468,6 +519,8 @@ pub mod pallet {
 		type TrustChangePeriod: Get<u64>;
 		type OnTrustChanged: OnTrustChanged<Self::AccountId>;
 		type OnAttesterRemoved: OnAttesterRemoved<Self::AccountId>;
+		/// Gateway and approved identity attesters allowed to sign certified tickets.
+		type IsCertifiedTicketIssuer: Contains<Self::AccountId>;
 		type WeightInfo: WeightInfo;
 	}
 
@@ -501,6 +554,55 @@ pub mod pallet {
 
 	#[pallet::storage]
 	pub type VoteCount<T: Config> = StorageMap<_, Blake2_128Concat, DecisionId, u32, ValueQuery>;
+
+	/// Certified ZOOZ votes of a decision. Exclusive of `UncertifiedVoteCount`.
+	#[pallet::storage]
+	pub type CertifiedVoteCount<T: Config> =
+		StorageMap<_, Blake2_128Concat, DecisionId, u32, ValueQuery>;
+
+	/// Uncertified ZOOZ votes of a decision. Counted as written, never forced to 0.
+	#[pallet::storage]
+	pub type UncertifiedVoteCount<T: Config> =
+		StorageMap<_, Blake2_128Concat, DecisionId, u32, ValueQuery>;
+
+	/// Sum of certified vote weights, in thousandths.
+	#[pallet::storage]
+	pub type CertifiedVoteWeight<T: Config> =
+		StorageMap<_, Blake2_128Concat, DecisionId, u64, ValueQuery>;
+
+	/// Certified votes whose ticket counts for the decision's position country.
+	#[pallet::storage]
+	pub type CertifiedNationalVoteCount<T: Config> =
+		StorageMap<_, Blake2_128Concat, DecisionId, u32, ValueQuery>;
+
+	/// Certified votes on a national decision that do not count for that country.
+	#[pallet::storage]
+	pub type CertifiedInternationalVoteCount<T: Config> =
+		StorageMap<_, Blake2_128Concat, DecisionId, u32, ValueQuery>;
+
+	/// Certified tags of one vote. Absent on an uncertified vote.
+	#[pallet::storage]
+	pub type CertifiedVotes<T: Config> = StorageDoubleMap<
+		_,
+		Blake2_128Concat,
+		DecisionId,
+		Blake2_128Concat,
+		T::AccountId,
+		CertifiedVoteRecord<T::AccountId>,
+		OptionQuery,
+	>;
+
+	/// (decision, nullifier) already used by a certified vote.
+	#[pallet::storage]
+	pub type VoteNullifiers<T: Config> = StorageDoubleMap<
+		_,
+		Blake2_128Concat,
+		DecisionId,
+		Blake2_128Concat,
+		Hash32,
+		(),
+		OptionQuery,
+	>;
 
 	/// Running hash of the votes of a decision, in recording order:
 	/// `log = blake2(VOTE_LOG_CONTEXT ‖ log ‖ voter ‖ commitment ‖ kind)`, starting from zero.
@@ -562,6 +664,32 @@ pub mod pallet {
 	/// Trusts currently recorded in a category (every app, every trusted address).
 	#[pallet::storage]
 	pub type CategoryUse<T: Config> = StorageMap<_, Twox64Concat, u32, u32, ValueQuery>;
+
+	/// Certified ZOOZ trusts in a category. Exclusive of `UncertifiedCategoryUse`.
+	#[pallet::storage]
+	pub type CertifiedCategoryUse<T: Config> = StorageMap<_, Twox64Concat, u32, u32, ValueQuery>;
+
+	/// Uncertified ZOOZ trusts in a category. Counted as written.
+	#[pallet::storage]
+	pub type UncertifiedCategoryUse<T: Config> = StorageMap<_, Twox64Concat, u32, u32, ValueQuery>;
+
+	/// Certified tags of one trust edge. Absent on an uncertified trust.
+	#[pallet::storage]
+	pub type CertifiedTrusts<T: Config> = StorageNMap<
+		_,
+		(
+			NMapKey<Blake2_128Concat, T::AccountId>,
+			NMapKey<Blake2_128Concat, T::AccountId>,
+			NMapKey<Twox64Concat, u32>,
+		),
+		CertifiedTrustRecord<T::AccountId>,
+		OptionQuery,
+	>;
+
+	/// Nullifier already used by a certified trust. Scope is inside the HMAC.
+	#[pallet::storage]
+	pub type TrustNullifiers<T: Config> =
+		StorageMap<_, Blake2_128Concat, Hash32, (), OptionQuery>;
 
 	/// (trusted, domain) -> distinct trusters of `trusted` in that domain, through any app.
 	#[pallet::storage]
@@ -734,12 +862,27 @@ pub mod pallet {
 		/// Rules of a decision registered from runtime 204 (also emitted when the cap is raised).
 		DecisionRulesSet { decision_id: DecisionId, ends_at: Option<u64>, max_voters: u32 },
 		VoteRecorded { decision_id: DecisionId, voter: T::AccountId, commitment: Hash32, kind: VoteKind },
+		CertifiedVoteRecorded {
+			decision_id: DecisionId,
+			voter: T::AccountId,
+			nullifier: Hash32,
+			level: u8,
+			counts_for_country: Option<Country>,
+		},
 		TrustRecorded {
 			truster: T::AccountId,
 			trusted: T::AccountId,
 			category: u32,
 			action: TrustAction,
 			nonce: u32,
+		},
+		CertifiedTrustRecorded {
+			truster: T::AccountId,
+			trusted: T::AccountId,
+			category: u32,
+			nullifier: Hash32,
+			level: u8,
+			counts_for_country: Option<Country>,
 		},
 		SnapshotPublished {
 			decision_id: DecisionId,
@@ -840,6 +983,18 @@ pub mod pallet {
 		TooSoon,
 		/// Classic (sr25519-only) proof refused while hybrid proofs are mandatory.
 		HybridRequired,
+		/// Ticket attester is not a certified identity attester.
+		NotTicketIssuer,
+		BadTicketSignature,
+		BadTicketLevel,
+		/// Certified actions require an adult attestation.
+		NotAdult,
+		BadNullifier,
+		/// This person already used a certified action in this scope.
+		NullifierUsed,
+		BadTicketCountry,
+		/// The end date can change only while the decision has no vote.
+		EndDateLocked,
 	}
 
 	#[pallet::call]
@@ -937,6 +1092,7 @@ pub mod pallet {
 				VoteRecord { commitment, kind, recorded_at: frame_system::Pallet::<T>::block_number() },
 			);
 			VoteCount::<T>::insert(decision_id, count);
+			UncertifiedVoteCount::<T>::mutate(decision_id, |n| *n = n.saturating_add(1));
 			Self::deposit_event(Event::VoteRecorded { decision_id, voter, commitment, kind });
 			Ok(())
 		}
@@ -966,6 +1122,7 @@ pub mod pallet {
 					Self::note_trust_change(&app, &key)?;
 					TrustEdges::<T>::insert(&key, frame_system::Pallet::<T>::block_number());
 					Self::count_trust(&key, Some(&app));
+					UncertifiedCategoryUse::<T>::mutate(category, |n| *n = n.saturating_add(1));
 					let categories = TrustPairs::<T>::get(&trusted, &truster);
 					TrustPairs::<T>::insert(&trusted, &truster, categories.saturating_add(1));
 					if categories == 0 {
@@ -978,6 +1135,7 @@ pub mod pallet {
 					Self::note_trust_change(&app, &key)?;
 					TrustEdges::<T>::remove(&key);
 					Self::count_trust(&key, None);
+					Self::drop_certified_or_uncertified_trust(&key);
 					let categories = TrustPairs::<T>::get(&trusted, &truster).saturating_sub(1);
 					if categories == 0 {
 						TrustPairs::<T>::remove(&trusted, &truster);
@@ -1314,6 +1472,189 @@ pub mod pallet {
 			)
 			.into())
 		}
+
+		/// Records a certified ZOOZ vote. The ticket is signed by the gateway or an approved
+		/// identity attester. The vote counts only in the certified count.
+		#[pallet::call_index(15)]
+		#[pallet::weight((T::WeightInfo::record_vote(), frame_support::dispatch::DispatchClass::Operational))]
+		pub fn record_certified_vote(
+			origin: OriginFor<T>,
+			decision_id: DecisionId,
+			voter: T::AccountId,
+			commitment: Hash32,
+			kind: VoteKind,
+			voter_signature: UserProof<T::Signature>,
+			ticket: CertifiedVoteTicket<T::AccountId, T::Signature>,
+		) -> DispatchResult {
+			let attester = Self::ensure_attester(origin)?;
+			let decision = Decisions::<T>::get(decision_id).ok_or(Error::<T>::UnknownDecision)?;
+			ensure!(decision.registered_by == attester, Error::<T>::NotRegistrar);
+			ensure!(!decision.closed, Error::<T>::DecisionClosed);
+			ensure!(!Votes::<T>::contains_key(decision_id, &voter), Error::<T>::AlreadyVoted);
+
+			let count = VoteCount::<T>::get(decision_id).checked_add(1).ok_or(Error::<T>::Overflow)?;
+			let rules = DecisionRulesOf::<T>::get(decision_id).ok_or(Error::<T>::NoRules)?;
+			ensure!(count <= rules.max_voters, Error::<T>::TooManyVotes);
+			if let Some(ends_at) = rules.ends_at {
+				ensure!(Self::now() <= ends_at.saturating_add(T::VoteGrace::get()), Error::<T>::VotingEnded);
+			}
+
+			Self::verify_vote_proof(&decision_id, &voter, &commitment, kind, &voter_signature)?;
+			Self::verify_vote_ticket(&decision_id, &voter, &ticket)?;
+			ensure!(
+				!VoteNullifiers::<T>::contains_key(decision_id, ticket.nullifier),
+				Error::<T>::NullifierUsed
+			);
+
+			if let Some(log) = VoteLog::<T>::get(decision_id) {
+				VoteLog::<T>::insert(decision_id, Self::next_vote_log(&log, &voter, &commitment, kind));
+			}
+			Votes::<T>::insert(
+				decision_id,
+				&voter,
+				VoteRecord { commitment, kind, recorded_at: frame_system::Pallet::<T>::block_number() },
+			);
+			VoteCount::<T>::insert(decision_id, count);
+			let weight_millis = Self::level_weight_millis(ticket.level);
+			CertifiedVotes::<T>::insert(
+				decision_id,
+				&voter,
+				CertifiedVoteRecord {
+					nullifier: ticket.nullifier,
+					level: ticket.level,
+					over_18: ticket.over_18,
+					attester: ticket.attester.clone(),
+					counts_for_country: ticket.counts_for_country,
+					weight_millis,
+				},
+			);
+			VoteNullifiers::<T>::insert(decision_id, ticket.nullifier, ());
+			CertifiedVoteCount::<T>::mutate(decision_id, |n| *n = n.saturating_add(1));
+			CertifiedVoteWeight::<T>::mutate(decision_id, |n| *n = n.saturating_add(weight_millis as u64));
+			Self::note_certified_vote_bucket(decision_id, decision.category, ticket.counts_for_country);
+			Self::deposit_event(Event::VoteRecorded {
+				decision_id,
+				voter: voter.clone(),
+				commitment,
+				kind,
+			});
+			Self::deposit_event(Event::CertifiedVoteRecorded {
+				decision_id,
+				voter,
+				nullifier: ticket.nullifier,
+				level: ticket.level,
+				counts_for_country: ticket.counts_for_country,
+			});
+			Ok(())
+		}
+
+		/// Records a certified ZOOZ trust. Give needs a ticket. Revoke uses the stored edge.
+		#[pallet::call_index(16)]
+		#[pallet::weight(T::WeightInfo::record_trust())]
+		#[allow(clippy::too_many_arguments)]
+		pub fn record_certified_trust(
+			origin: OriginFor<T>,
+			truster: T::AccountId,
+			trusted: T::AccountId,
+			category: u32,
+			action: TrustAction,
+			nonce: u32,
+			truster_signature: UserProof<T::Signature>,
+			ticket: Option<CertifiedTrustTicket<T::AccountId, T::Signature>>,
+		) -> DispatchResult {
+			let app = Self::ensure_attester(origin)?;
+			ensure!(truster != trusted, Error::<T>::SelfTrust);
+			ensure!(TrustNonces::<T>::get(&truster) == nonce, Error::<T>::BadTrustNonce);
+			Self::verify_trust_proof(&truster, &trusted, category, action, nonce, &truster_signature)?;
+
+			let key = (truster.clone(), trusted.clone(), category);
+			match action {
+				TrustAction::Give => {
+					let ticket = ticket.ok_or(Error::<T>::BadTicketSignature)?;
+					ensure!(Categories::<T>::contains_key(category), Error::<T>::UnknownCategory);
+					ensure!(!TrustEdges::<T>::contains_key(&key), Error::<T>::AlreadyTrusted);
+					Self::verify_trust_ticket(&truster, &trusted, category, &ticket)?;
+					ensure!(!TrustNullifiers::<T>::contains_key(ticket.nullifier), Error::<T>::NullifierUsed);
+					Self::note_trust_change(&app, &key)?;
+					TrustEdges::<T>::insert(&key, frame_system::Pallet::<T>::block_number());
+					Self::count_trust(&key, Some(&app));
+					let weight_millis = Self::level_weight_millis(ticket.level);
+					CertifiedTrusts::<T>::insert(
+						&key,
+						CertifiedTrustRecord {
+							nullifier: ticket.nullifier,
+							level: ticket.level,
+							over_18: ticket.over_18,
+							attester: ticket.attester.clone(),
+							counts_for_country: ticket.counts_for_country,
+							weight_millis,
+						},
+					);
+					TrustNullifiers::<T>::insert(ticket.nullifier, ());
+					CertifiedCategoryUse::<T>::mutate(category, |n| *n = n.saturating_add(1));
+					let categories = TrustPairs::<T>::get(&trusted, &truster);
+					TrustPairs::<T>::insert(&trusted, &truster, categories.saturating_add(1));
+					if categories == 0 {
+						TrustReceived::<T>::mutate(&trusted, |n| *n = n.saturating_add(1));
+						T::OnTrustChanged::pair_added(&truster, &trusted);
+					}
+					Self::deposit_event(Event::CertifiedTrustRecorded {
+						truster: truster.clone(),
+						trusted: trusted.clone(),
+						category,
+						nullifier: ticket.nullifier,
+						level: ticket.level,
+						counts_for_country: ticket.counts_for_country,
+					});
+				},
+				TrustAction::Revoke => {
+					ensure!(TrustEdges::<T>::contains_key(&key), Error::<T>::TrustNotFound);
+					ensure!(CertifiedTrusts::<T>::contains_key(&key), Error::<T>::TrustNotFound);
+					Self::note_trust_change(&app, &key)?;
+					TrustEdges::<T>::remove(&key);
+					Self::count_trust(&key, None);
+					Self::drop_certified_or_uncertified_trust(&key);
+					let categories = TrustPairs::<T>::get(&trusted, &truster).saturating_sub(1);
+					if categories == 0 {
+						TrustPairs::<T>::remove(&trusted, &truster);
+						TrustReceived::<T>::mutate(&trusted, |n| *n = n.saturating_sub(1));
+						T::OnTrustChanged::pair_removed(&truster, &trusted);
+					} else {
+						TrustPairs::<T>::insert(&trusted, &truster, categories);
+					}
+				},
+			}
+			let next = nonce.checked_add(1).ok_or(Error::<T>::Overflow)?;
+			TrustNonces::<T>::insert(&truster, next);
+			Self::deposit_event(Event::TrustRecorded { truster, trusted, category, action, nonce });
+			Ok(())
+		}
+
+		/// Changes the end date of an open decision that has no vote yet. Locked from the first vote.
+		#[pallet::call_index(17)]
+		#[pallet::weight(T::WeightInfo::set_rules())]
+		pub fn change_ends_at(
+			origin: OriginFor<T>,
+			decision_id: DecisionId,
+			ends_at: u64,
+		) -> DispatchResult {
+			let attester = Self::ensure_attester(origin)?;
+			let decision = Decisions::<T>::get(decision_id).ok_or(Error::<T>::UnknownDecision)?;
+			ensure!(decision.registered_by == attester, Error::<T>::NotRegistrar);
+			ensure!(!decision.closed, Error::<T>::DecisionClosed);
+			ensure!(VoteCount::<T>::get(decision_id) == 0, Error::<T>::EndDateLocked);
+			let mut rules = DecisionRulesOf::<T>::get(decision_id).ok_or(Error::<T>::NoRules)?;
+			Self::check_rules(&attester, ends_at, rules.max_voters)?;
+			rules.ends_at = Some(ends_at);
+			let max_voters = rules.max_voters;
+			DecisionRulesOf::<T>::insert(decision_id, rules);
+			Self::deposit_event(Event::DecisionRulesSet {
+				decision_id,
+				ends_at: Some(ends_at),
+				max_voters,
+			});
+			Ok(())
+		}
 	}
 
 	impl<T: Config> Pallet<T> {
@@ -1569,6 +1910,148 @@ pub mod pallet {
 				blake2_256(mldsa_pk),
 			)
 				.encode()
+		}
+
+		pub fn certified_vote_ticket_payload(
+			decision_id: &DecisionId,
+			voter: &T::AccountId,
+			ticket: &CertifiedVoteTicket<T::AccountId, T::Signature>,
+		) -> Vec<u8> {
+			(
+				CERTIFIED_VOTE_TICKET_CONTEXT,
+				T::ChainTag::get(),
+				decision_id,
+				voter,
+				ticket.nullifier,
+				ticket.level,
+				ticket.over_18,
+				ticket.counts_for_country,
+			)
+				.encode()
+		}
+
+		pub fn certified_trust_ticket_payload(
+			truster: &T::AccountId,
+			trusted: &T::AccountId,
+			category: u32,
+			ticket: &CertifiedTrustTicket<T::AccountId, T::Signature>,
+		) -> Vec<u8> {
+			(
+				CERTIFIED_TRUST_TICKET_CONTEXT,
+				T::ChainTag::get(),
+				truster,
+				trusted,
+				category,
+				ticket.nullifier,
+				ticket.level,
+				ticket.over_18,
+				ticket.counts_for_country,
+			)
+				.encode()
+		}
+
+		fn level_weight_millis(level: u8) -> u32 {
+			match level {
+				3 => 1_000,
+				2 => 800,
+				1 => 600,
+				_ => 0,
+			}
+		}
+
+		fn verify_ticket_fields(
+			level: u8,
+			over_18: bool,
+			nullifier: &Hash32,
+			attester: &T::AccountId,
+			counts_for_country: Option<Country>,
+		) -> DispatchResult {
+			ensure!((1..=3).contains(&level), Error::<T>::BadTicketLevel);
+			ensure!(over_18, Error::<T>::NotAdult);
+			ensure!(*nullifier != [0u8; 32], Error::<T>::BadNullifier);
+			ensure!(T::IsCertifiedTicketIssuer::contains(attester), Error::<T>::NotTicketIssuer);
+			if let Some(country) = counts_for_country {
+				ensure!(Self::is_country(&country), Error::<T>::BadTicketCountry);
+			}
+			Ok(())
+		}
+
+		fn verify_ticket_signature(
+			attester: &T::AccountId,
+			payload: &[u8],
+			proof: &UserProof<T::Signature>,
+		) -> DispatchResult {
+			match proof {
+				UserProof::Classic(sig) => {
+					ensure!(!HybridRequired::<T>::get(), Error::<T>::HybridRequired);
+					ensure!(sig.verify(payload, attester), Error::<T>::BadTicketSignature);
+				},
+				UserProof::Hybrid { classic, mldsa_pk, mldsa_sig } => {
+					let pk = Self::mldsa_pk_array(mldsa_pk).ok_or(Error::<T>::BadTicketSignature)?;
+					let sig = Self::mldsa_sig_array(mldsa_sig).ok_or(Error::<T>::BadTicketSignature)?;
+					ensure!(classic.verify(payload, attester), Error::<T>::BadTicketSignature);
+					ensure!(verify_ml_dsa_65(&pk, &sig, payload), Error::<T>::BadTicketSignature);
+				},
+			}
+			Ok(())
+		}
+
+		fn verify_vote_ticket(
+			decision_id: &DecisionId,
+			voter: &T::AccountId,
+			ticket: &CertifiedVoteTicket<T::AccountId, T::Signature>,
+		) -> DispatchResult {
+			Self::verify_ticket_fields(
+				ticket.level,
+				ticket.over_18,
+				&ticket.nullifier,
+				&ticket.attester,
+				ticket.counts_for_country,
+			)?;
+			let payload = Self::certified_vote_ticket_payload(decision_id, voter, ticket);
+			Self::verify_ticket_signature(&ticket.attester, &payload, &ticket.signature)
+		}
+
+		fn verify_trust_ticket(
+			truster: &T::AccountId,
+			trusted: &T::AccountId,
+			category: u32,
+			ticket: &CertifiedTrustTicket<T::AccountId, T::Signature>,
+		) -> DispatchResult {
+			Self::verify_ticket_fields(
+				ticket.level,
+				ticket.over_18,
+				&ticket.nullifier,
+				&ticket.attester,
+				ticket.counts_for_country,
+			)?;
+			let payload = Self::certified_trust_ticket_payload(truster, trusted, category, ticket);
+			Self::verify_ticket_signature(&ticket.attester, &payload, &ticket.signature)
+		}
+
+		fn note_certified_vote_bucket(
+			decision_id: DecisionId,
+			category: u32,
+			counts_for_country: Option<Country>,
+		) {
+			let Some(info) = Categories::<T>::get(category) else { return };
+			if info.kind != CategoryKind::Position {
+				return;
+			}
+			if info.country.is_some() && info.country == counts_for_country {
+				CertifiedNationalVoteCount::<T>::mutate(decision_id, |n| *n = n.saturating_add(1));
+			} else {
+				CertifiedInternationalVoteCount::<T>::mutate(decision_id, |n| *n = n.saturating_add(1));
+			}
+		}
+
+		fn drop_certified_or_uncertified_trust(key: &(T::AccountId, T::AccountId, u32)) {
+			if let Some(record) = CertifiedTrusts::<T>::take(key) {
+				TrustNullifiers::<T>::remove(record.nullifier);
+				CertifiedCategoryUse::<T>::mutate_exists(key.2, |n| Self::decrement(n));
+			} else {
+				UncertifiedCategoryUse::<T>::mutate_exists(key.2, |n| Self::decrement(n));
+			}
 		}
 
 		/// Next value of a decision's vote log.

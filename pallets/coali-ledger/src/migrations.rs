@@ -144,3 +144,34 @@ impl<T: Config> UncheckedOnRuntimeUpgrade for InnerMigrateV3ToV4<T> {
 
 pub type MigrateV3ToV4<T> =
 	VersionedMigration<3, 4, InnerMigrateV3ToV4<T>, Pallet<T>, <T as frame_system::Config>::DbWeight>;
+
+/// v4 -> v5 (runtime 217): votes and trusts already on chain have no certified ticket, so
+/// they enter the uncertified counts. Certified counts stay empty. Existing ids, votes and
+/// trusts are not rewritten.
+pub struct InnerMigrateV4ToV5<T>(core::marker::PhantomData<T>);
+
+impl<T: Config> UncheckedOnRuntimeUpgrade for InnerMigrateV4ToV5<T> {
+	fn on_runtime_upgrade() -> Weight {
+		let mut reads = 0u64;
+		let mut writes = 0u64;
+
+		let decisions: alloc::vec::Vec<_> = VoteCount::<T>::iter().collect();
+		reads += decisions.len() as u64;
+		for (decision_id, count) in decisions {
+			UncertifiedVoteCount::<T>::insert(decision_id, count);
+			writes += 1;
+		}
+
+		let edges: alloc::vec::Vec<_> = TrustEdges::<T>::iter_keys().collect();
+		reads += edges.len() as u64;
+		for (_truster, _trusted, category) in edges {
+			UncertifiedCategoryUse::<T>::mutate(category, |n| *n = n.saturating_add(1));
+			writes += 1;
+		}
+
+		T::DbWeight::get().reads_writes(reads, writes)
+	}
+}
+
+pub type MigrateV4ToV5<T> =
+	VersionedMigration<4, 5, InnerMigrateV4ToV5<T>, Pallet<T>, <T as frame_system::Config>::DbWeight>;

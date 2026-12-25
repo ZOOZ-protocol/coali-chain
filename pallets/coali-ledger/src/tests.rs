@@ -5,7 +5,8 @@ use crate::{
 	VoteKind, VoteLog, Votes, MERKLE_VERSION, Categories, CategoryByKey, CategoryInfo, CategoryKind, CategoryUse,
 	Country,
 	TrustEdgeApp, TrustReceivedFor, TrustReceivedIn, CATALOG_POSITIONS, DEFAULT_CATEGORIES,
-	ML_DSA_65_PK_LEN,
+	ML_DSA_65_PK_LEN, CertifiedVoteCount, CertifiedVoteTicket, CertifiedVotes, UncertifiedVoteCount,
+	CertifiedCategoryUse, UncertifiedCategoryUse, CertifiedTrustTicket, VoteNullifiers,
 };
 use frame_support::{assert_noop, assert_ok, traits::Get, BoundedVec};
 use fips204::ml_dsa_65;
@@ -1157,11 +1158,221 @@ fn hybrid_trust_rejects_bad_mldsa() {
 	});
 }
 
+fn signed_vote_ticket(
+	decision: [u8; 16],
+	voter: &AccountId32,
+	nullifier: [u8; 32],
+	level: u8,
+	counts_for_country: Option<[u8; 2]>,
+) -> CertifiedVoteTicket<AccountId32, MultiSignature> {
+	let issuer = ticket_issuer_pair();
+	let mut ticket = CertifiedVoteTicket {
+		nullifier,
+		level,
+		over_18: true,
+		attester: ticket_issuer(),
+		counts_for_country,
+		signature: UserProof::Classic(MultiSignature::Sr25519(issuer.sign(&[0u8; 1]))),
+	};
+	let payload = Ledger::certified_vote_ticket_payload(&decision, voter, &ticket);
+	ticket.signature = UserProof::Classic(MultiSignature::Sr25519(issuer.sign(&payload)));
+	ticket
+}
+
+fn signed_trust_ticket(
+	truster: &AccountId32,
+	trusted: &AccountId32,
+	category: u32,
+	nullifier: [u8; 32],
+	level: u8,
+	counts_for_country: Option<[u8; 2]>,
+) -> CertifiedTrustTicket<AccountId32, MultiSignature> {
+	let issuer = ticket_issuer_pair();
+	let mut ticket = CertifiedTrustTicket {
+		nullifier,
+		level,
+		over_18: true,
+		attester: ticket_issuer(),
+		counts_for_country,
+		signature: UserProof::Classic(MultiSignature::Sr25519(issuer.sign(&[0u8; 1]))),
+	};
+	let payload = Ledger::certified_trust_ticket_payload(truster, trusted, category, &ticket);
+	ticket.signature = UserProof::Classic(MultiSignature::Sr25519(issuer.sign(&payload)));
+	ticket
+}
+
+#[test]
+fn uncertified_vote_enters_only_the_uncertified_count() {
+	new_test_ext().execute_with(|| {
+		register(D1);
+		assert_ok!(vote("uncert1", D1, [7; 32]));
+		assert_eq!(VoteCount::<Test>::get(D1), 1);
+		assert_eq!(UncertifiedVoteCount::<Test>::get(D1), 1);
+		assert_eq!(CertifiedVoteCount::<Test>::get(D1), 0);
+	});
+}
+
+#[test]
+fn certified_vote_counts_only_as_certified_and_refuses_the_same_nullifier() {
+	new_test_ext().execute_with(|| {
+		register(D1);
+		let (voter, sig) = signed_vote("cert1", D1, [7; 32], VoteKind::Direct);
+		let ticket = signed_vote_ticket(D1, &voter, [9; 32], 3, None);
+		assert_ok!(Ledger::record_certified_vote(
+			origin(),
+			D1,
+			voter.clone(),
+			[7; 32],
+			VoteKind::Direct,
+			sig,
+			ticket
+		));
+		assert_eq!(VoteCount::<Test>::get(D1), 1);
+		assert_eq!(CertifiedVoteCount::<Test>::get(D1), 1);
+		assert_eq!(UncertifiedVoteCount::<Test>::get(D1), 0);
+		assert!(CertifiedVotes::<Test>::contains_key(D1, &voter));
+		assert!(VoteNullifiers::<Test>::contains_key(D1, [9; 32]));
+
+		let (other, sig2) = signed_vote("cert2", D1, [8; 32], VoteKind::Direct);
+		let ticket2 = signed_vote_ticket(D1, &other, [9; 32], 3, None);
+		assert_noop!(
+			Ledger::record_certified_vote(
+				origin(),
+				D1,
+				other,
+				[8; 32],
+				VoteKind::Direct,
+				sig2,
+				ticket2
+			),
+			Error::<Test>::NullifierUsed
+		);
+		assert_eq!(CertifiedVoteCount::<Test>::get(D1), 1);
+		assert_eq!(UncertifiedVoteCount::<Test>::get(D1), 0);
+	});
+}
+
+#[test]
+fn certified_and_uncertified_votes_stay_in_separate_counts() {
+	new_test_ext().execute_with(|| {
+		register(D1);
+		assert_ok!(vote("mix-u", D1, [1; 32]));
+		let (voter, sig) = signed_vote("mix-c", D1, [2; 32], VoteKind::Direct);
+		let ticket = signed_vote_ticket(D1, &voter, [3; 32], 2, None);
+		assert_ok!(Ledger::record_certified_vote(
+			origin(),
+			D1,
+			voter,
+			[2; 32],
+			VoteKind::Direct,
+			sig,
+			ticket
+		));
+		assert_eq!(VoteCount::<Test>::get(D1), 2);
+		assert_eq!(CertifiedVoteCount::<Test>::get(D1), 1);
+		assert_eq!(UncertifiedVoteCount::<Test>::get(D1), 1);
+	});
+}
+
+#[test]
+fn uncertified_trust_is_not_forced_to_zero() {
+	new_test_ext().execute_with(|| {
+		let trusted = account(&pair("TrustedU"));
+		let (truster, sig) = signed_trust("CitizenU", &trusted, 21, TrustAction::Give, 0);
+		assert_ok!(Ledger::record_trust(origin(), truster, trusted, 21, TrustAction::Give, 0, sig));
+		assert_eq!(UncertifiedCategoryUse::<Test>::get(21), 1);
+		assert_eq!(CertifiedCategoryUse::<Test>::get(21), 0);
+	});
+}
+
+#[test]
+fn certified_trust_counts_only_as_certified_and_refuses_the_same_nullifier() {
+	new_test_ext().execute_with(|| {
+		let trusted = account(&pair("TrustedC"));
+		let (truster, sig) = signed_trust("CitizenC", &trusted, 21, TrustAction::Give, 0);
+		let ticket = signed_trust_ticket(&truster, &trusted, 21, [4; 32], 3, None);
+		assert_ok!(Ledger::record_certified_trust(
+			origin(),
+			truster.clone(),
+			trusted.clone(),
+			21,
+			TrustAction::Give,
+			0,
+			sig,
+			Some(ticket)
+		));
+		assert_eq!(CertifiedCategoryUse::<Test>::get(21), 1);
+		assert_eq!(UncertifiedCategoryUse::<Test>::get(21), 0);
+
+		let (other, sig2) = signed_trust("CitizenC2", &trusted, 21, TrustAction::Give, 0);
+		let ticket2 = signed_trust_ticket(&other, &trusted, 21, [4; 32], 3, None);
+		assert_noop!(
+			Ledger::record_certified_trust(
+				origin(),
+				other,
+				trusted,
+				21,
+				TrustAction::Give,
+				0,
+				sig2,
+				Some(ticket2)
+			),
+			Error::<Test>::NullifierUsed
+		);
+		assert_eq!(CertifiedCategoryUse::<Test>::get(21), 1);
+		assert_eq!(UncertifiedCategoryUse::<Test>::get(21), 0);
+	});
+}
+
+#[test]
+fn end_date_changes_until_the_first_vote_then_locks() {
+	new_test_ext().execute_with(|| {
+		register(D1);
+		let later = ENDS + 3_600_000;
+		assert_ok!(Ledger::change_ends_at(origin(), D1, later));
+		assert_eq!(
+			DecisionRulesOf::<Test>::get(D1),
+			Some(DecisionRules { ends_at: Some(later), max_voters: 1_000 })
+		);
+		assert_ok!(vote("end1", D1, [1; 32]));
+		assert_noop!(Ledger::change_ends_at(origin(), D1, later + 3_600_000), Error::<Test>::EndDateLocked);
+		assert_eq!(
+			DecisionRulesOf::<Test>::get(D1),
+			Some(DecisionRules { ends_at: Some(later), max_voters: 1_000 })
+		);
+	});
+}
+
+#[test]
+fn migration_puts_existing_votes_and_trusts_in_the_uncertified_count() {
+	new_test_ext().execute_with(|| {
+		use frame_support::traits::{GetStorageVersion, OnRuntimeUpgrade, StorageVersion};
+		register(D1);
+		assert_ok!(vote("mig-u", D1, [7; 32]));
+		let trusted = account(&pair("MigRep"));
+		let (truster, sig) = signed_trust("MigCitizen", &trusted, 21, TrustAction::Give, 0);
+		assert_ok!(Ledger::record_trust(origin(), truster, trusted, 21, TrustAction::Give, 0, sig));
+		UncertifiedVoteCount::<Test>::remove(D1);
+		UncertifiedCategoryUse::<Test>::remove(21);
+		StorageVersion::new(4).put::<Ledger>();
+
+		crate::migrations::MigrateV4ToV5::<Test>::on_runtime_upgrade();
+
+		assert_eq!(Ledger::on_chain_storage_version(), 5);
+		assert_eq!(VoteCount::<Test>::get(D1), 1);
+		assert_eq!(UncertifiedVoteCount::<Test>::get(D1), 1);
+		assert_eq!(CertifiedVoteCount::<Test>::get(D1), 0);
+		assert_eq!(UncertifiedCategoryUse::<Test>::get(21), 1);
+		assert_eq!(CertifiedCategoryUse::<Test>::get(21), 0);
+	});
+}
+
 #[test]
 fn set_rules_still_writes_legacy_rules_only_once() {
 	new_test_ext().execute_with(|| {
 		register_legacy(D1, [0; 32]);
 		assert_ok!(Ledger::set_rules(origin(), D1, ENDS, 10));
 		assert_noop!(Ledger::set_rules(origin(), D1, ENDS, 10), Error::<Test>::RulesExist);
+		assert_ok!(Ledger::change_ends_at(origin(), D1, ENDS + 3_600_000));
 	});
 }

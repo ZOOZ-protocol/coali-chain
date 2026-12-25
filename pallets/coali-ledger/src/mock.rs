@@ -1,5 +1,5 @@
 use crate as pallet_coali_ledger;
-use frame_support::{derive_impl, parameter_types};
+use frame_support::{derive_impl, parameter_types, traits::Contains};
 use frame_system::EnsureRoot;
 use sp_core::{sr25519, Pair};
 use sp_runtime::{traits::IdentityLookup, AccountId32, BuildStorage, MultiSignature, MultiSigner};
@@ -43,6 +43,21 @@ frame_support::ord_parameter_types! {
 
 pub fn identity_attester() -> AccountId32 {
 	AccountId32::new([42; 32])
+}
+
+pub fn ticket_issuer_pair() -> sr25519::Pair {
+	pair("TicketIssuer")
+}
+
+pub fn ticket_issuer() -> AccountId32 {
+	account(&ticket_issuer_pair())
+}
+
+pub struct TicketIssuers;
+impl Contains<AccountId32> for TicketIssuers {
+	fn contains(who: &AccountId32) -> bool {
+		*who == ticket_issuer()
+	}
 }
 
 parameter_types! {
@@ -91,6 +106,7 @@ impl pallet_coali_ledger::Config for Test {
 	type TrustChangePeriod = TrustChangePeriod;
 	type OnTrustChanged = ();
 	type OnAttesterRemoved = RecordRemoval;
+	type IsCertifiedTicketIssuer = TicketIssuers;
 	type WeightInfo = ();
 }
 

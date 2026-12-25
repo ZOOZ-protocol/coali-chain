@@ -71,6 +71,7 @@ impl pallet_coali_ledger::Config for LedgerTest {
 	type TrustChangePeriod = TrustChangePeriod;
 	type OnTrustChanged = ();
 	type OnAttesterRemoved = ();
+	type IsCertifiedTicketIssuer = frame_system::EnsureSignedBy<IdentityAttester, AccountId32>;
 	type WeightInfo = ();
 }
 

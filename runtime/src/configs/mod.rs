@@ -91,6 +91,7 @@ type SingleBlockMigrations = (
 	pallet_coali_ledger::migrations::MigrateV1ToV2<Runtime>,
 	pallet_coali_ledger::migrations::MigrateV2ToV3<Runtime>,
 	pallet_coali_ledger::migrations::MigrateV3ToV4<Runtime>,
+	pallet_coali_ledger::migrations::MigrateV4ToV5<Runtime>,
 );
 
 /// Identity attesters at the 204 upgrade: the ledger attesters (one key for now; to be moved to
@@ -355,9 +356,25 @@ impl pallet_coali_ledger::Config for Runtime {
 	type TrustChangePeriod = ConstU64<{ 3_600 * 1_000 }>;
 	type OnTrustChanged = ProofOfTrust;
 	type OnAttesterRemoved = ProofOfTrust;
+	type IsCertifiedTicketIssuer = CertifiedTicketIssuers;
 	type WeightInfo = pallet_coali_ledger::weights::Margin<pallet_coali_ledger::weights::SubstrateWeight<Runtime>, 3>;
 }
 
+/// Gateway identity attesters, plus approved app attesters allowed to issue certified tickets.
+pub struct CertifiedTicketIssuers;
+impl frame_support::traits::Contains<AccountId> for CertifiedTicketIssuers {
+	fn contains(who: &AccountId) -> bool {
+		if IdentityAttesterSet::contains(who) {
+			return true;
+		}
+		let Some(app_id) = pallet_identity::AppOfAttester::<Runtime>::get(who) else {
+			return false;
+		};
+		pallet_identity::Apps::<Runtime>::get(app_id).is_some_and(|app| {
+			app.status == pallet_identity::AppStatus::Approved && app.identity_attester_approved
+		})
+	}
+}
 
 pub struct CurrentAuthor;
 impl frame_support::traits::Get<Option<AccountId>> for CurrentAuthor {
