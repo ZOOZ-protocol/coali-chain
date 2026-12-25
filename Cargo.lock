@@ -1481,6 +1481,7 @@ dependencies = [
  "pallet-balances",
  "pallet-coali-ledger",
  "pallet-grandpa",
+ "pallet-identity",
  "pallet-multisig",
  "pallet-nfts",
  "pallet-offences",
@@ -6879,6 +6880,20 @@ dependencies = [
  "sp-runtime",
  "sp-session",
  "sp-staking",
+]
+
+[[package]]
+name = "pallet-identity"
+version = "0.1.0"
+dependencies = [
+ "frame-support",
+ "frame-system",
+ "pallet-balances",
+ "parity-scale-codec",
+ "scale-info",
+ "sp-core",
+ "sp-io",
+ "sp-runtime",
 ]
 
 [[package]]

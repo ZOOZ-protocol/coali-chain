@@ -68,6 +68,7 @@ frame-system-benchmarking = { optional = true, workspace = true }
 pallet-coali-ledger = { workspace = true }
 pallet-pq-keys = { workspace = true }
 pallet-proof-of-trust = { workspace = true }
+pallet-identity = { workspace = true }
 pallet-zooz-economy = { workspace = true }
 pallet-session = { workspace = true, features = ["historical"] }
 pallet-authorship = { workspace = true }
@@ -111,6 +112,7 @@ std = [
 	"pallet-coali-ledger/std",
 	"pallet-pq-keys/std",
 	"pallet-proof-of-trust/std",
+	"pallet-identity/std",
 	"pallet-zooz-economy/std",
 	"pallet-session/std",
 	"pallet-authorship/std",
@@ -154,6 +156,7 @@ runtime-benchmarks = [
 	"pallet-coali-ledger/runtime-benchmarks",
 	"pallet-pq-keys/runtime-benchmarks",
 	"pallet-proof-of-trust/runtime-benchmarks",
+	"pallet-identity/runtime-benchmarks",
 	"pallet-zooz-economy/runtime-benchmarks",
 	"pallet-session/runtime-benchmarks",
 	"pallet-timestamp/runtime-benchmarks",
@@ -179,6 +182,7 @@ try-runtime = [
 	"pallet-coali-ledger/try-runtime",
 	"pallet-pq-keys/try-runtime",
 	"pallet-proof-of-trust/try-runtime",
+	"pallet-identity/try-runtime",
 	"pallet-zooz-economy/try-runtime",
 	"pallet-session/try-runtime",
 	"pallet-authorship/try-runtime",

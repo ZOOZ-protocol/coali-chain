@@ -379,6 +379,25 @@ impl frame_support::traits::Contains<AccountId> for IdentityAttesterSet {
 	}
 }
 
+parameter_types! {
+	pub const IdentityMaxCompanyLen: u32 = 64;
+	pub const IdentityMaxAttestationsPerAddress: u32 = 16;
+	pub const IdentityMaxUncertifiedAttestationsPerAddress: u32 = 8;
+	pub const IdentityAppDeposit: Balance = 100 * UNIT;
+}
+
+impl pallet_identity::Config for Runtime {
+	type AdminOrigin = frame_system::EnsureRoot<AccountId>;
+	type IsIdentityAttester = IdentityAttesterSet;
+	type Time = Timestamp;
+	type MaxCompanyLen = IdentityMaxCompanyLen;
+	type MaxAttestationsPerAddress = IdentityMaxAttestationsPerAddress;
+	type MaxUncertifiedAttestationsPerAddress = IdentityMaxUncertifiedAttestationsPerAddress;
+	type Currency = Balances;
+	type RuntimeHoldReason = RuntimeHoldReason;
+	type AppDeposit = IdentityAppDeposit;
+}
+
 impl pallet_pq_keys::Config for Runtime {
 	type ChainTag = CoaliChainTag;
 	type AdminOrigin = frame_system::EnsureRoot<AccountId>;

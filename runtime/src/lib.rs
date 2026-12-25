@@ -77,7 +77,14 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	//   the compatible custom types.
 	// 212 (global length cap) was tagged runtime-211-rc3 and never setCoded.
 	// 213 bills ML-DSA bytes at a reduced rate and every other byte at the full per-byte rate.
-	spec_version: 213,
+	// 214 adds identity v2 (KYC on a sub-address, person anti-duplicate, app registry).
+	// 215 adds a country on positions. Existing categories migrate with country unset.
+	// 216 puts IL on the original 12 positions and builds the category lookup registry.
+	// The public catalog is added afterwards in sudo batches, not in the upgrade block.
+	// 217: KYC without person code or person country, certified tickets, two exclusive
+	// counts, end date changeable until the first vote, KYC erasure by the holder.
+	// Local only. No setCode. Testnet stays on 213 until Lev's go, tests and a rehearsal.
+	spec_version: 217,
 	impl_version: 1,
 	apis: apis::RUNTIME_API_VERSIONS,
 	// 4: TxExtension adds CheckPqSignature (durable ML-DSA-65 account keys).
@@ -296,4 +303,9 @@ mod runtime {
 
 	#[runtime::pallet_index(19)]
 	pub type Offences = pallet_offences;
+
+	// Identity v2: KYC on a sub-address, person anti-duplicate, app registry.
+	// Old yes/no `proofOfTrust.attest_identity` stays. Validators still use VerifiedTrust.
+	#[runtime::pallet_index(21)]
+	pub type Identity = pallet_identity;
 }

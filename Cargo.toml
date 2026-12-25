@@ -13,6 +13,7 @@ members = [
     "pallets/proof-of-trust",
     "pallets/zooz-economy",
     "pallets/token-allowlist",
+    "pallets/identity",
     "runtime",
 ]
 resolver = "2"
@@ -49,6 +50,7 @@ pallet-offences = { git = "https://github.com/paritytech/polkadot-sdk.git", tag 
 pallet-coali-ledger = { path = "./pallets/coali-ledger", default-features = false }
 pallet-pq-keys = { path = "./pallets/pq-keys", default-features = false }
 pallet-proof-of-trust = { path = "./pallets/proof-of-trust", default-features = false }
+pallet-identity = { path = "./pallets/identity", default-features = false }
 pallet-zooz-economy = { path = "./pallets/zooz-economy", default-features = false }
 pallet-session = { git = "https://github.com/paritytech/polkadot-sdk.git", tag = "polkadot-stable2606-3", default-features = false }
 pallet-authorship = { git = "https://github.com/paritytech/polkadot-sdk.git", tag = "polkadot-stable2606-3", default-features = false }
