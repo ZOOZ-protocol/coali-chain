@@ -199,6 +199,51 @@ function extrinsicPqSigned(ex) {
   }
 }
 
+function asNum(value) {
+  if (value == null) return 0;
+  if (typeof value === "number") return value;
+  if (typeof value === "bigint") return Number(value);
+  if (value.toNumber) return value.toNumber();
+  return Number(value.toString());
+}
+
+function asBool(value) {
+  if (value == null) return false;
+  if (typeof value === "boolean") return value;
+  if (value.isTrue) return true;
+  if (value.isFalse) return false;
+  return Boolean(value);
+}
+
+/** Runtime 217 KYC list. No person country and no person code. */
+function decodeKycList(raw) {
+  if (!raw) return [];
+  const list = Array.isArray(raw) ? raw : (raw.toJSON?.() ?? []);
+  return list.map((r) => ({
+    attestationId: asNum(r.attestationId ?? r.attestation_id),
+    level: asNum(r.level),
+    over18: asBool(r.over18 ?? r.over_18),
+    attester: r.attester?.toString?.() ?? String(r.attester),
+    attestedAt: asNum(r.attestedAt ?? r.attested_at),
+    expiresAt: asNum(r.expiresAt ?? r.expires_at),
+    certifiedZooz: asBool(r.certifiedZooz ?? r.certified_zooz),
+  }));
+}
+
+function certifiedVoteTags(record) {
+  const country = record.countsForCountry ?? record.counts_for_country;
+  let countsForCountry = null;
+  if (country?.isSome) countsForCountry = Buffer.from(country.unwrap().toU8a()).toString("utf8");
+  else if (typeof country === "string") countsForCountry = country;
+  return {
+    level: asNum(record.level),
+    over18: asBool(record.over18 ?? record.over_18),
+    attester: record.attester?.toString?.() ?? String(record.attester),
+    countsForCountry,
+    weightMillis: asNum(record.weightMillis ?? record.weight_millis),
+  };
+}
+
 function callArgs(method) {
   const out = {};
   method.args.forEach((a, i) => {
@@ -729,6 +774,85 @@ async function revealedChoices(id, L) {
   };
 }
 
+// Mean real fee of the last 50 successful recordVote, in USD at the oracle price.
+// A batch's fee is shared across the VoteRecorded events of that extrinsic.
+function recentVoteFeeUsd(priceUsd) {
+  if (!priceUsd) return null;
+  const rows = q(`
+    SELECT x.fee AS fee, (
+      SELECT COUNT(*) FROM evs v
+      WHERE v.n = e.n AND v.x = e.x AND v.section = 'coaliLedger' AND v.method = 'VoteRecorded'
+    ) AS votes
+    FROM evs e
+    JOIN xts x ON x.n = e.n AND x.i = e.x
+    WHERE e.section = 'coaliLedger' AND e.method = 'VoteRecorded'
+      AND x.ok = 1 AND x.fee IS NOT NULL
+    ORDER BY e.n DESC, e.i DESC
+    LIMIT 50
+  `).all();
+  let sum = 0;
+  let n = 0;
+  const scale = 10 ** token.decimals;
+  for (const r of rows) {
+    const votes = Number(r.votes) || 1;
+    let share;
+    try { share = Number(BigInt(r.fee) / BigInt(votes)); }
+    catch { continue; }
+    if (!Number.isFinite(share)) continue;
+    sum += share / scale * priceUsd;
+    n++;
+  }
+  return n ? sum / n : null;
+}
+
+// Hybrid record_vote with an empty CheckPq, from runtime/tests/fees.rs.
+// Dollar cost scales with the target fee and does not depend on the ZOOZ price.
+const HYBRID_VOTE_REF_TIME = 1_870_630_000n;
+const HYBRID_VOTE_LEN = 5520n;
+const HYBRID_VOTE_PQ = 5265n;
+const ZOOZ_REFERENCE_WEIGHT = 1_997_000_000n;
+
+// Runtime 213 and 217 both expose the current shape
+// (`perClass.normal.baseExtrinsic`). Older metadata put the same weight on
+// `blockWeights.baseExtrinsic`. The scan stays up across the upgrade window,
+// so both shapes are accepted.
+function weightRefTime(weight) {
+  if (weight == null) return null;
+  const inner = typeof weight.unwrap === "function" && weight.isSome ? weight.unwrap() : weight;
+  const refTime = inner?.refTime ?? inner;
+  if (refTime == null || typeof refTime.toString !== "function") return null;
+  try {
+    return BigInt(refTime.toString().replace(/,/g, ""));
+  } catch {
+    return null;
+  }
+}
+
+function baseExtrinsicRefTime(consts = api.consts) {
+  const weights = consts?.system?.blockWeights;
+  const modern = weightRefTime(weights?.perClass?.normal?.baseExtrinsic);
+  if (modern != null) return modern;
+  const legacy = weightRefTime(weights?.baseExtrinsic);
+  if (legacy != null) return legacy;
+  throw new Error("system.blockWeights baseExtrinsic.refTime is missing");
+}
+
+async function estimatedHybridVoteUsd(priceMicro, targetMicro) {
+  const price = BigInt(priceMicro);
+  const targetSetting = BigInt(targetMicro);
+  if (price <= 0n || targetSetting <= 0n) return null;
+  const target = targetSetting * 10n ** BigInt(token.decimals) / price;
+  const base = baseExtrinsicRefTime();
+  let mult = 10n ** 18n;
+  try { mult = BigInt((await api.query.transactionPayment.nextFeeMultiplier()).toString()); }
+  catch { /* multiplier 1 */ }
+  const weightFee = target * (HYBRID_VOTE_REF_TIME + base) * mult / ZOOZ_REFERENCE_WEIGHT / (10n ** 18n);
+  const lengthFee = target * HYBRID_VOTE_LEN / 2000n;
+  const discount = target * HYBRID_VOTE_PQ / 2000n - target * HYBRID_VOTE_PQ / 12_500n;
+  const fee = weightFee + lengthFee - (discount > 0n ? discount : 0n);
+  return Number(fee) / 10 ** token.decimals * (Number(price) / 1e6);
+}
+
 const routes = {
   async stats() {
     const [best, validators, issuance, minTrust, price, targetFee, split, reward, halving, monthly, fuel, names] = await Promise.all([
@@ -785,6 +909,7 @@ const routes = {
         priceUsd: price.toNumber() / 1e6,
         priceUpdated: priceAt?.ts ?? null,
         targetFeeUsd: targetFee.toNumber() / 1e6,
+        voteFeeUsd: recentVoteFeeUsd(price.toNumber() / 1e6) ?? await estimatedHybridVoteUsd(price.toBigInt(), targetFee.toBigInt()),
         split: { author: split[0].toNumber(), foundation: split[1].toNumber(), app: 100 - split[0].toNumber() - split[1].toNumber() },
         blockReward: perBlock.toString(),
         blockRewardCap: cap.toString(),
@@ -799,18 +924,30 @@ const routes = {
   // The chain's category registry (runtime 207) with the trusts recorded in each.
   async categories() {
     if (!api.query.coaliLedger.categories) return [];
-    const [entries, uses] = await Promise.all([api.query.coaliLedger.categories.entries(), api.query.coaliLedger.categoryUse.entries()]);
+    const L = api.query.coaliLedger;
+    const [entries, uses, certifiedUses, uncertifiedUses] = await Promise.all([
+      L.categories.entries(),
+      L.categoryUse.entries(),
+      L.certifiedCategoryUse?.entries() ?? [],
+      L.uncertifiedCategoryUse?.entries() ?? [],
+    ]);
     const used = new Map(uses.map(([k, v]) => [k.args[0].toNumber(), v.toNumber()]));
+    const certified = new Map(certifiedUses.map(([k, v]) => [k.args[0].toNumber(), v.toNumber()]));
+    const uncertified = new Map(uncertifiedUses.map(([k, v]) => [k.args[0].toNumber(), v.toNumber()]));
     return entries
       .map(([k, v]) => {
         const c = v.unwrap();
         const id = k.args[0].toNumber();
+        const country = c.country?.isSome ? Buffer.from(c.country.unwrap().toU8a()).toString("utf8") : null;
         return {
           id,
           key: Buffer.from(c.key.toU8a(true)).toString("utf8"),
           kind: c.kind.isPosition ? "position" : "domain",
           domain: c.domain.isSome ? c.domain.unwrap().toNumber() : null,
+          country,
           trusts: used.get(id) ?? 0,
+          certifiedTrusts: certified.get(id) ?? 0,
+          uncertifiedTrusts: uncertified.get(id) ?? (L.uncertifiedCategoryUse ? 0 : (used.get(id) ?? 0)),
         };
       })
       .sort((x, y) => x.id - y.id);
@@ -831,12 +968,17 @@ const routes = {
     const r = v.unwrap();
     const e = q(`SELECT * FROM evs WHERE section='coaliLedger' AND method='VoteRecorded'
       AND json_extract(data, '$.decisionId')=? AND json_extract(data, '$.voter')=? ORDER BY n DESC LIMIT 1`).get(id, voter);
+    const certified = api.query.coaliLedger.certifiedVotes
+      ? await api.query.coaliLedger.certifiedVotes(id, voter)
+      : null;
     return {
       decisionId: id,
       voter,
       commitment: r.commitment.toHex(),
       kind: r.kind.toString(),
       recordedAt: r.recordedAt.toNumber(),
+      certified: !!(certified && certified.isSome),
+      kyc: certified?.isSome ? certifiedVoteTags(certified.unwrap()) : null,
       tx: e ? `${e.n}-${e.x}` : null,
     };
   },
@@ -845,7 +987,7 @@ const routes = {
     const id = String(p.id ?? "").toLowerCase();
     if (!/^0x[0-9a-f]{32}$/.test(id)) return null;
     const L = api.query.coaliLedger;
-    const [info, count, content, snaps, totals, rules, proofs, log, recount, revealed] = await Promise.all([
+    const [info, count, content, snaps, totals, rules, proofs, log, recount, revealed, certifiedCount, uncertifiedCount, certifiedWeight] = await Promise.all([
       L.decisions(id),
       L.voteCount(id),
       L.decisionContent?.(id),
@@ -856,6 +998,9 @@ const routes = {
       L.voteLog?.(id),
       L.recountOf?.(id),
       L.revealedCount?.(id),
+      L.certifiedVoteCount?.(id) ?? null,
+      L.uncertifiedVoteCount?.(id) ?? null,
+      L.certifiedVoteWeight?.(id) ?? null,
     ]);
     if (info.isNone) return null;
     const d = info.unwrap();
@@ -899,6 +1044,9 @@ const routes = {
       registeredAt: d.registeredAt.toNumber(),
       closed: d.closed.isTrue,
       votes: count.toNumber(),
+      certifiedVotes: certifiedCount ? certifiedCount.toNumber() : 0,
+      uncertifiedVotes: uncertifiedCount ? uncertifiedCount.toNumber() : (L.uncertifiedVoteCount ? 0 : count.toNumber()),
+      certifiedWeightMillis: certifiedWeight ? certifiedWeight.toNumber() : 0,
       endsAt: rules?.isSome ? (rules.unwrap().endsAt.isSome ? rules.unwrap().endsAt.unwrap().toNumber() : null) : null,
       maxVoters: rules?.isSome ? rules.unwrap().maxVoters.toNumber() : null,
       voteLog: log?.isSome ? log.unwrap().toHex() : null,
@@ -917,11 +1065,18 @@ const routes = {
     const id = String(p.id ?? "").toLowerCase();
     if (!/^0x[0-9a-f]{32}$/.test(id)) return null;
     const L = api.query.coaliLedger;
-    const [info, votes] = await Promise.all([L.decisions(id), L.voteCount(id)]);
+    const [info, votes, certifiedCount, uncertifiedCount] = await Promise.all([
+      L.decisions(id),
+      L.voteCount(id),
+      L.certifiedVoteCount?.(id) ?? null,
+      L.uncertifiedVoteCount?.(id) ?? null,
+    ]);
     if (info.isNone) return null;
     const closed = info.unwrap().closed.isTrue;
     const n = votes.toNumber();
-    if (!closed) return { id, closed: false, votes: n, sealed: true };
+    const certifiedVotes = certifiedCount ? certifiedCount.toNumber() : 0;
+    const uncertifiedVotes = uncertifiedCount ? uncertifiedCount.toNumber() : (L.uncertifiedVoteCount ? 0 : n);
+    if (!closed) return { id, closed: false, votes: n, certifiedVotes, uncertifiedVotes, sealed: true };
     const [choices, recount, revealed] = await Promise.all([
       revealedChoices(id, L),
       L.recountOf?.(id),
@@ -931,6 +1086,8 @@ const routes = {
       id,
       closed: true,
       votes: n,
+      certifiedVotes,
+      uncertifiedVotes,
       revealed: revealed ? revealed.toNumber() : 0,
       recount: recount?.isSome ? { matches: recount.unwrap().matches.isTrue, votes: recount.unwrap().votes.toNumber() } : null,
       ...choices,
@@ -1035,7 +1192,7 @@ const routes = {
   async account(p) {
     const addr = normAddr(p.id);
     if (!addr) return null;
-    const [info, verified, trustReceived, verifiedTrust, founders, candidateTrust, offline, validators, attester, pqKey] = await Promise.all([
+    const [info, verified, trustReceived, verifiedTrust, founders, candidateTrust, offline, validators, attester, pqKey, kycRaw] = await Promise.all([
       api.query.system.account(addr),
       api.query.proofOfTrust.verified(addr),
       api.query.coaliLedger.trustReceived(addr),
@@ -1046,7 +1203,9 @@ const routes = {
       api.query.session.validators(),
       api.query.coaliLedger.attesters(addr),
       api.query.pqKeys?.accountPqKeys?.(addr) ?? null,
+      api.query.identity?.kycAttestations?.(addr) ?? null,
     ]);
+    const kyc = decodeKycList(kycRaw);
     // Per category from runtime 207: domains across apps, positions per app.
     const [inDomains, forPositions] = await Promise.all([
       api.query.coaliLedger.trustReceivedIn?.entries(addr) ?? [],
@@ -1070,6 +1229,7 @@ const routes = {
       reserved: info.data.reserved.toString(),
       nonce: info.nonce.toNumber(),
       verified: verified.isSome,
+      kyc,
       trustReceived: trustReceived.toNumber(),
       trustByCategory,
       verifiedTrust: verifiedTrust ? verifiedTrust.toNumber() : null,
