@@ -2,8 +2,10 @@ use crate::{
 	commitment_of, mock::*, parse_totals, DecisionContent, DecisionInfo, DecisionRules, DecisionRulesOf,
 	Decisions, Electorate, Error, Event, HybridRequired, LatestSnapshot, RecountOf, Reveal, SnapshotInfo,
 	SnapshotProofs, SnapshotTotals, Snapshots, TrustAction, TrustEdges, TrustNonces, UserProof, VoteCount,
-	VoteKind, VoteLog, Votes, MERKLE_VERSION, Categories, CategoryInfo, CategoryKind, CategoryUse,
-	TrustEdgeApp, TrustReceivedFor, TrustReceivedIn, DEFAULT_CATEGORIES, ML_DSA_65_PK_LEN,
+	VoteKind, VoteLog, Votes, MERKLE_VERSION, Categories, CategoryByKey, CategoryInfo, CategoryKind, CategoryUse,
+	Country,
+	TrustEdgeApp, TrustReceivedFor, TrustReceivedIn, CATALOG_POSITIONS, DEFAULT_CATEGORIES,
+	ML_DSA_65_PK_LEN,
 };
 use frame_support::{assert_noop, assert_ok, traits::Get, BoundedVec};
 use fips204::ml_dsa_65;
@@ -671,29 +673,73 @@ fn the_admin_keeps_the_category_registry() {
 		let key = |k: &[u8]| BoundedVec::truncate_from(k.to_vec());
 		assert_eq!(Categories::<Test>::get(PRIME_MINISTER).map(|c| (c.kind, c.domain)), Some((CategoryKind::Position, Some(POLITICS))));
 		assert_eq!(Categories::<Test>::get(JUSTICE).map(|c| c.kind), Some(CategoryKind::Domain));
-		assert_eq!(Categories::<Test>::iter().count(), DEFAULT_CATEGORIES.len());
+		assert_eq!(
+			Categories::<Test>::iter().count(),
+			DEFAULT_CATEGORIES.len() + CATALOG_POSITIONS.len()
+		);
+		assert_eq!(Categories::<Test>::get(PRIME_MINISTER).unwrap().country, Some(*b"IL"));
+		assert_eq!(
+			CategoryByKey::<Test>::get((
+				CategoryKind::Position,
+				key(b"prime_minister"),
+				Some(*b"IL")
+			)),
+			Some(PRIME_MINISTER)
+		);
+		assert_eq!(
+			CategoryByKey::<Test>::get((CategoryKind::Domain, key(b"economy"), None::<Country>)),
+			Some(ECONOMY)
+		);
 
 		assert_noop!(
-			Ledger::set_category(origin(), 40, CategoryKind::Domain, None, key(b"defense")),
+			Ledger::set_category(origin(), 90_000, CategoryKind::Domain, None, key(b"defense"), None),
 			DispatchError::BadOrigin
 		);
 		let root = || RuntimeOrigin::root();
-		assert_noop!(Ledger::set_category(root(), 40, CategoryKind::Position, None, key(b"mayor")), Error::<Test>::BadDomain);
+		assert_noop!(Ledger::set_category(root(), 90_000, CategoryKind::Position, None, key(b"mayor"), Some(*b"IL")), Error::<Test>::BadDomain);
 		assert_noop!(
-			Ledger::set_category(root(), 40, CategoryKind::Position, Some(PRIME_MINISTER), key(b"mayor")),
+			Ledger::set_category(root(), 90_000, CategoryKind::Position, Some(PRIME_MINISTER), key(b"mayor"), Some(*b"IL")),
 			Error::<Test>::BadDomain
 		);
-		assert_noop!(Ledger::set_category(root(), 40, CategoryKind::Domain, Some(POLITICS), key(b"mayor")), Error::<Test>::BadDomain);
-		assert_ok!(Ledger::set_category(root(), 40, CategoryKind::Position, Some(POLITICS), key(b"mayor")));
+		assert_noop!(Ledger::set_category(root(), 90_000, CategoryKind::Domain, Some(POLITICS), key(b"mayor"), None), Error::<Test>::BadDomain);
+		assert_noop!(
+			Ledger::set_category(root(), 90_000, CategoryKind::Position, Some(POLITICS), key(b"mayor"), None),
+			Error::<Test>::CountryRequired
+		);
+		assert_noop!(
+			Ledger::set_category(root(), 90_000, CategoryKind::Domain, None, key(b"defense"), Some(*b"IL")),
+			Error::<Test>::CountryOnDomain
+		);
+		assert_noop!(
+			Ledger::set_category(root(), 90_000, CategoryKind::Position, Some(POLITICS), key(b"mayor"), Some(*b"il")),
+			Error::<Test>::BadCountry
+		);
+		assert_ok!(Ledger::set_category(root(), 90_000, CategoryKind::Position, Some(POLITICS), key(b"mayor"), Some(*b"IL")));
+		assert_eq!(Categories::<Test>::get(90_000).unwrap().country, Some(*b"IL"));
+		assert_noop!(
+			Ledger::set_category(root(), 90_001, CategoryKind::Position, Some(POLITICS), key(b"mayor"), Some(*b"IL")),
+			Error::<Test>::DuplicateCategory
+		);
+		assert_ok!(Ledger::set_category(root(), 90_002, CategoryKind::Position, Some(POLITICS), key(b"mayor"), Some(*b"FR")));
+		assert_eq!(Categories::<Test>::get(90_002).unwrap().country, Some(*b"FR"));
+		assert_noop!(
+			Ledger::set_category(root(), 90_003, CategoryKind::Domain, None, key(b"economy"), None),
+			Error::<Test>::DuplicateCategory
+		);
 
 		// A category in use keeps its kind (its counts would be wrong), but can be renamed.
 		let rep = account(&pair("Rep"));
 		trust_via(&attester(), "a", &rep, ECONOMY, TrustAction::Give);
 		assert_noop!(
-			Ledger::set_category(root(), ECONOMY, CategoryKind::Position, Some(POLITICS), key(b"economy")),
+			Ledger::set_category(root(), ECONOMY, CategoryKind::Position, Some(POLITICS), key(b"economy"), Some(*b"IL")),
 			Error::<Test>::CategoryInUse
 		);
-		assert_ok!(Ledger::set_category(root(), ECONOMY, CategoryKind::Domain, None, key(b"economics")));
+		assert_ok!(Ledger::set_category(root(), ECONOMY, CategoryKind::Domain, None, key(b"economics"), None));
+		assert_eq!(CategoryByKey::<Test>::get((CategoryKind::Domain, key(b"economy"), None::<Country>)), None);
+		assert_eq!(
+			CategoryByKey::<Test>::get((CategoryKind::Domain, key(b"economics"), None::<Country>)),
+			Some(ECONOMY)
+		);
 	});
 }
 
@@ -711,13 +757,15 @@ fn migration_counts_existing_trusts_and_keeps_the_registry() {
 		let _ = TrustEdgeApp::<Test>::clear(u32::MAX, None);
 		let _ = CategoryUse::<Test>::clear(u32::MAX, None);
 		let _ = Categories::<Test>::clear(u32::MAX, None);
-		Categories::<Test>::insert(ECONOMY, CategoryInfo { kind: CategoryKind::Domain, domain: None, key: BoundedVec::truncate_from(b"economics".to_vec()) });
+		Categories::<Test>::insert(ECONOMY, CategoryInfo { kind: CategoryKind::Domain, domain: None, key: BoundedVec::truncate_from(b"economics".to_vec()), country: None });
 		StorageVersion::new(1).put::<Ledger>();
 
 		crate::migrations::MigrateV1ToV2::<Test>::on_runtime_upgrade();
+		crate::migrations::MigrateV2ToV3::<Test>::on_runtime_upgrade();
 
-		assert_eq!(Ledger::on_chain_storage_version(), 2);
+		assert_eq!(Ledger::on_chain_storage_version(), 3);
 		assert_eq!(Categories::<Test>::get(ECONOMY).unwrap().key.to_vec(), b"economics".to_vec());
+		assert_eq!(Categories::<Test>::get(ECONOMY).unwrap().country, None);
 		assert_eq!(Categories::<Test>::iter().count(), DEFAULT_CATEGORIES.len());
 		assert_eq!(TrustReceivedIn::<Test>::get(&rep, ECONOMY), 2);
 		// One attester: the position trust is that app's.
@@ -727,7 +775,190 @@ fn migration_counts_existing_trusts_and_keeps_the_registry() {
 		assert_eq!(TrustReceivedFor::<Test>::get((&rep, &attester(), PRIME_MINISTER)), 0);
 		// Run again: nothing changes.
 		crate::migrations::MigrateV1ToV2::<Test>::on_runtime_upgrade();
+		crate::migrations::MigrateV2ToV3::<Test>::on_runtime_upgrade();
 		assert_eq!(TrustReceivedIn::<Test>::get(&rep, ECONOMY), 2);
+	});
+}
+
+#[test]
+fn migration_adds_country_slot_and_keeps_votes_and_trusts() {
+	new_test_ext().execute_with(|| {
+		use codec::Encode;
+		use frame_support::traits::{GetStorageVersion, OnRuntimeUpgrade, StorageVersion};
+		seed_categories();
+		register(D1);
+		let voter = account(&pair("voter"));
+		let (sig_who, sig) = signed_vote("voter", D1, [7; 32], VoteKind::Direct);
+		assert_eq!(sig_who, voter);
+		assert_ok!(Ledger::record_vote(origin(), D1, voter.clone(), [7; 32], VoteKind::Direct, sig));
+		let rep = account(&pair("Rep"));
+		trust_via(&attester(), "a", &rep, PRIME_MINISTER, TrustAction::Give);
+
+		// Rewrite the registry in the v2 layout (no country field), as on runtime 213/214.
+		for (id, info) in Categories::<Test>::iter() {
+			let old = crate::migrations::CategoryInfoV2 {
+				kind: info.kind,
+				domain: info.domain,
+				key: info.key,
+			};
+			frame_support::storage::unhashed::put_raw(
+				&Categories::<Test>::hashed_key_for(id),
+				&old.encode(),
+			);
+		}
+		StorageVersion::new(2).put::<Ledger>();
+
+		crate::migrations::MigrateV2ToV3::<Test>::on_runtime_upgrade();
+
+		assert_eq!(Ledger::on_chain_storage_version(), 3);
+		let pm = Categories::<Test>::get(PRIME_MINISTER).unwrap();
+		assert_eq!(pm.kind, CategoryKind::Position);
+		assert_eq!(pm.domain, Some(POLITICS));
+		assert_eq!(pm.key.to_vec(), b"prime_minister".to_vec());
+		assert_eq!(pm.country, None);
+		assert_eq!(Categories::<Test>::get(ECONOMY).unwrap().kind, CategoryKind::Domain);
+		assert!(Votes::<Test>::contains_key(D1, &voter));
+		assert_eq!(VoteCount::<Test>::get(D1), 1);
+		assert!(TrustEdges::<Test>::contains_key((account(&pair("a")), &rep, PRIME_MINISTER)));
+		assert_eq!(TrustReceivedFor::<Test>::get((&rep, &attester(), PRIME_MINISTER)), 1);
+
+		// Run again: nothing changes.
+		crate::migrations::MigrateV2ToV3::<Test>::on_runtime_upgrade();
+		assert_eq!(VoteCount::<Test>::get(D1), 1);
+		assert_eq!(Categories::<Test>::get(PRIME_MINISTER).unwrap().country, None);
+	});
+}
+
+#[test]
+fn migration_sets_israel_on_original_posts_and_leaves_the_catalog_for_later() {
+	new_test_ext().execute_with(|| {
+		use frame_support::traits::{GetStorageVersion, OnRuntimeUpgrade, StorageVersion};
+		seed_categories();
+		register(D1);
+		let voter = account(&pair("voter"));
+		let (sig_who, sig) = signed_vote("voter", D1, [7; 32], VoteKind::Direct);
+		assert_eq!(sig_who, voter);
+		assert_ok!(Ledger::record_vote(origin(), D1, voter.clone(), [7; 32], VoteKind::Direct, sig));
+		let rep = account(&pair("Rep"));
+		trust_via(&attester(), "a", &rep, PRIME_MINISTER, TrustAction::Give);
+
+		// Runtime 215: original 36 categories, positions with no country, no catalog yet.
+		let _ = Categories::<Test>::clear(u32::MAX, None);
+		for (id, key, domain) in DEFAULT_CATEGORIES {
+			let kind = if domain.is_some() { CategoryKind::Position } else { CategoryKind::Domain };
+			Categories::<Test>::insert(
+				id,
+				CategoryInfo {
+					kind,
+					domain: *domain,
+					key: BoundedVec::truncate_from(key.to_vec()),
+					country: None,
+				},
+			);
+		}
+		StorageVersion::new(3).put::<Ledger>();
+
+		crate::migrations::MigrateV3ToV4::<Test>::on_runtime_upgrade();
+
+		assert_eq!(Ledger::on_chain_storage_version(), 4);
+		assert_eq!(Categories::<Test>::get(PRIME_MINISTER).unwrap().country, Some(*b"IL"));
+		assert_eq!(Categories::<Test>::get(PRIME_MINISTER).unwrap().key.to_vec(), b"prime_minister".to_vec());
+		assert_eq!(Categories::<Test>::get(36).unwrap().key.to_vec(), b"army_spokesperson".to_vec());
+		assert_eq!(Categories::<Test>::get(ECONOMY).unwrap().country, None);
+		assert_eq!(Categories::<Test>::get(ECONOMY).unwrap().key.to_vec(), b"economy".to_vec());
+		assert_eq!(Categories::<Test>::iter().count(), DEFAULT_CATEGORIES.len());
+		assert!(Categories::<Test>::get(CATALOG_POSITIONS[0].0).is_none());
+		assert!(Votes::<Test>::contains_key(D1, &voter));
+		assert_eq!(VoteCount::<Test>::get(D1), 1);
+		assert_eq!(Decisions::<Test>::get(D1).unwrap().category, 21);
+		assert!(Categories::<Test>::contains_key(21));
+		assert_eq!(TrustReceivedFor::<Test>::get((&rep, &attester(), PRIME_MINISTER)), 1);
+		assert_eq!(
+			CategoryByKey::<Test>::get((
+				CategoryKind::Position,
+				BoundedVec::truncate_from(b"prime_minister".to_vec()),
+				Some(*b"IL")
+			)),
+			Some(PRIME_MINISTER)
+		);
+		assert_eq!(CategoryByKey::<Test>::iter().count(), DEFAULT_CATEGORIES.len());
+
+		crate::migrations::MigrateV3ToV4::<Test>::on_runtime_upgrade();
+		assert_eq!(VoteCount::<Test>::get(D1), 1);
+		assert_eq!(Categories::<Test>::iter().count(), DEFAULT_CATEGORIES.len());
+		assert_eq!(Categories::<Test>::get(PRIME_MINISTER).unwrap().country, Some(*b"IL"));
+
+		assert_ok!(Ledger::seed_catalog_batch(RuntimeOrigin::root(), 200));
+		assert_eq!(Categories::<Test>::iter().count(), DEFAULT_CATEGORIES.len() + 200);
+		while Categories::<Test>::iter().count() < DEFAULT_CATEGORIES.len() + CATALOG_POSITIONS.len() {
+			assert_ok!(Ledger::seed_catalog_batch(RuntimeOrigin::root(), 500));
+		}
+		assert_eq!(
+			Categories::<Test>::iter().count(),
+			DEFAULT_CATEGORIES.len() + CATALOG_POSITIONS.len()
+		);
+		let (id, key, domain, country) = CATALOG_POSITIONS[0];
+		let added = Categories::<Test>::get(id).unwrap();
+		assert_eq!(added.key.to_vec(), key.to_vec());
+		assert_eq!(added.domain, Some(domain));
+		assert_eq!(added.country, Some(country));
+		assert_eq!(
+			CategoryByKey::<Test>::iter().count(),
+			DEFAULT_CATEGORIES.len() + CATALOG_POSITIONS.len()
+		);
+	});
+}
+
+#[test]
+fn migration_skips_a_position_already_present_by_key_and_country() {
+	new_test_ext().execute_with(|| {
+		use frame_support::traits::{OnRuntimeUpgrade, StorageVersion};
+		let _ = Categories::<Test>::clear(u32::MAX, None);
+		for (id, key, domain) in DEFAULT_CATEGORIES {
+			let kind = if domain.is_some() { CategoryKind::Position } else { CategoryKind::Domain };
+			Categories::<Test>::insert(
+				id,
+				CategoryInfo {
+					kind,
+					domain: *domain,
+					key: BoundedVec::truncate_from(key.to_vec()),
+					country: None,
+				},
+			);
+		}
+		// Same office as catalog id 37, already stored under another id.
+		Categories::<Test>::insert(
+			90_000,
+			CategoryInfo {
+				kind: CategoryKind::Position,
+				domain: Some(22),
+				key: BoundedVec::truncate_from(b"knesset_member".to_vec()),
+				country: Some(*b"IL"),
+			},
+		);
+		StorageVersion::new(3).put::<Ledger>();
+
+		crate::migrations::MigrateV3ToV4::<Test>::on_runtime_upgrade();
+		assert!(Categories::<Test>::get(37).is_none());
+
+		while Categories::<Test>::iter().count() < DEFAULT_CATEGORIES.len() + CATALOG_POSITIONS.len() {
+			assert_ok!(Ledger::seed_catalog_batch(RuntimeOrigin::root(), 500));
+		}
+
+		assert!(Categories::<Test>::get(37).is_none());
+		assert_eq!(Categories::<Test>::get(90_000).unwrap().key.to_vec(), b"knesset_member".to_vec());
+		assert_eq!(
+			CategoryByKey::<Test>::get((
+				CategoryKind::Position,
+				BoundedVec::truncate_from(b"knesset_member".to_vec()),
+				Some(*b"IL")
+			)),
+			Some(90_000)
+		);
+		assert_eq!(
+			Categories::<Test>::iter().count(),
+			DEFAULT_CATEGORIES.len() + CATALOG_POSITIONS.len()
+		);
 	});
 }
 
@@ -736,18 +967,18 @@ fn trust_needs_a_registered_category_but_old_ones_can_be_revoked() {
 	new_test_ext().execute_with(|| {
 		let rep = account(&pair("Rep"));
 		let nonce = TrustNonces::<Test>::get(account(&pair("a")));
-		let (who, sig) = signed_trust("a", &rep, 99, TrustAction::Give, nonce);
+		let (who, sig) = signed_trust("a", &rep, 90_000, TrustAction::Give, nonce);
 		assert_noop!(
-			Ledger::record_trust(origin(), who.clone(), rep.clone(), 99, TrustAction::Give, nonce, sig),
+			Ledger::record_trust(origin(), who.clone(), rep.clone(), 90_000, TrustAction::Give, nonce, sig),
 			Error::<Test>::UnknownCategory
 		);
-		// A trust recorded in id 99 before runtime 208 (counted like a domain) is revoked as usual.
-		TrustEdges::<Test>::insert((who.clone(), rep.clone(), 99u32), 1u64);
-		TrustReceivedIn::<Test>::insert(&rep, 99u32, 1u32);
-		CategoryUse::<Test>::insert(99u32, 1u32);
-		trust_via(&attester(), "a", &rep, 99, TrustAction::Revoke);
-		assert!(!TrustReceivedIn::<Test>::contains_key(&rep, 99u32));
-		assert!(!CategoryUse::<Test>::contains_key(99u32));
+		// A trust recorded in an unregistered id before runtime 208 (counted like a domain) is revoked as usual.
+		TrustEdges::<Test>::insert((who.clone(), rep.clone(), 90_000u32), 1u64);
+		TrustReceivedIn::<Test>::insert(&rep, 90_000u32, 1u32);
+		CategoryUse::<Test>::insert(90_000u32, 1u32);
+		trust_via(&attester(), "a", &rep, 90_000, TrustAction::Revoke);
+		assert!(!TrustReceivedIn::<Test>::contains_key(&rep, 90_000u32));
+		assert!(!CategoryUse::<Test>::contains_key(90_000u32));
 	});
 }
 
@@ -923,5 +1154,14 @@ fn hybrid_trust_rejects_bad_mldsa() {
 			Ledger::record_trust(origin(), truster, trusted, 21, TrustAction::Give, 0, proof),
 			Error::<Test>::BadTrusterSignature
 		);
+	});
+}
+
+#[test]
+fn set_rules_still_writes_legacy_rules_only_once() {
+	new_test_ext().execute_with(|| {
+		register_legacy(D1, [0; 32]);
+		assert_ok!(Ledger::set_rules(origin(), D1, ENDS, 10));
+		assert_noop!(Ledger::set_rules(origin(), D1, ENDS, 10), Error::<Test>::RulesExist);
 	});
 }

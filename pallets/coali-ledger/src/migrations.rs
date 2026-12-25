@@ -1,6 +1,7 @@
 //! Storage migrations.
 
 use crate::*;
+use codec::DecodeAll;
 use frame_support::{migrations::VersionedMigration, pallet_prelude::*, traits::UncheckedOnRuntimeUpgrade};
 
 /// v0 -> v1: records the storage layout of runtime 204 (decision rules, vote log, snapshot
@@ -37,8 +38,10 @@ impl<T: Config> UncheckedOnRuntimeUpgrade for InnerMigrateV1ToV2<T> {
 			}
 			let kind = if domain.is_some() { CategoryKind::Position } else { CategoryKind::Domain };
 			let key = BoundedVec::truncate_from(key.to_vec());
-			Categories::<T>::insert(id, CategoryInfo { kind, domain: *domain, key });
-			writes += 1;
+			let info = CategoryInfo { kind, domain: *domain, key, country: None };
+			Categories::<T>::insert(id, info.clone());
+			Pallet::<T>::put_category_index(*id, &info);
+			writes += 2;
 		}
 
 		let mut attesters = Attesters::<T>::iter_keys();
@@ -68,3 +71,76 @@ impl<T: Config> UncheckedOnRuntimeUpgrade for InnerMigrateV1ToV2<T> {
 
 pub type MigrateV1ToV2<T> =
 	VersionedMigration<1, 2, InnerMigrateV1ToV2<T>, Pallet<T>, <T as frame_system::Config>::DbWeight>;
+
+/// Category record before the country field (storage v2).
+#[derive(Encode, Decode, Clone)]
+pub struct CategoryInfoV2 {
+	pub kind: CategoryKind,
+	pub domain: Option<u32>,
+	pub key: BoundedVec<u8, MaxCategoryKeyLen>,
+}
+
+/// v2 -> v3: every existing category stays readable. Positions keep `country: None` until the
+/// foundation sets one. Votes, trusts and category ids are not rewritten.
+pub struct InnerMigrateV2ToV3<T>(core::marker::PhantomData<T>);
+
+impl<T: Config> UncheckedOnRuntimeUpgrade for InnerMigrateV2ToV3<T> {
+	fn on_runtime_upgrade() -> Weight {
+		let mut reads = 0u64;
+		let mut writes = 0u64;
+		let ids: alloc::vec::Vec<u32> = Categories::<T>::iter_keys().collect();
+		for id in ids {
+			reads += 1;
+			let key = Categories::<T>::hashed_key_for(id);
+			let Some(raw) = frame_support::storage::unhashed::get_raw(&key) else { continue };
+			if CategoryInfo::decode_all(&mut &raw[..]).is_ok() {
+				continue;
+			}
+			let Ok(old) = CategoryInfoV2::decode_all(&mut &raw[..]) else { continue };
+			Categories::<T>::insert(
+				id,
+				CategoryInfo { kind: old.kind, domain: old.domain, key: old.key, country: None },
+			);
+			writes += 1;
+		}
+		T::DbWeight::get().reads_writes(reads, writes)
+	}
+}
+
+pub type MigrateV2ToV3<T> =
+	VersionedMigration<2, 3, InnerMigrateV2ToV3<T>, Pallet<T>, <T as frame_system::Config>::DbWeight>;
+
+/// v3 -> v4: the lookup registry is rebuilt and the original 12 positions get country IL
+/// if they have none. The public catalog is not inserted here: it is added afterwards in
+/// sudo batches, so the upgrade block stays light. Existing ids, keys, votes and trusts
+/// stay as they are.
+pub struct InnerMigrateV3ToV4<T>(core::marker::PhantomData<T>);
+
+impl<T: Config> UncheckedOnRuntimeUpgrade for InnerMigrateV3ToV4<T> {
+	fn on_runtime_upgrade() -> Weight {
+		let (index_reads, index_writes) = Pallet::<T>::rebuild_category_index();
+		let mut reads = index_reads;
+		let mut writes = index_writes;
+
+		for (id, _, domain) in DEFAULT_CATEGORIES {
+			if domain.is_none() {
+				continue;
+			}
+			reads += 1;
+			if let Some(mut info) = Categories::<T>::get(id) {
+				if info.kind == CategoryKind::Position && info.country.is_none() {
+					Pallet::<T>::drop_category_index(&info);
+					info.country = Some(DEFAULT_POSITION_COUNTRY);
+					Categories::<T>::insert(id, info.clone());
+					Pallet::<T>::put_category_index(*id, &info);
+					writes += 3;
+				}
+			}
+		}
+
+		T::DbWeight::get().reads_writes(reads, writes)
+	}
+}
+
+pub type MigrateV3ToV4<T> =
+	VersionedMigration<3, 4, InnerMigrateV3ToV4<T>, Pallet<T>, <T as frame_system::Config>::DbWeight>;

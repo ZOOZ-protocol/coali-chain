@@ -89,6 +89,8 @@ type SingleBlockMigrations = (
 	pallet_proof_of_trust::migrations::MigrateV0ToV1<Runtime, LedgerAttesters>,
 	pallet_coali_ledger::migrations::MigrateV0ToV1<Runtime>,
 	pallet_coali_ledger::migrations::MigrateV1ToV2<Runtime>,
+	pallet_coali_ledger::migrations::MigrateV2ToV3<Runtime>,
+	pallet_coali_ledger::migrations::MigrateV3ToV4<Runtime>,
 );
 
 /// Identity attesters at the 204 upgrade: the ledger attesters (one key for now; to be moved to
@@ -355,6 +357,7 @@ impl pallet_coali_ledger::Config for Runtime {
 	type OnAttesterRemoved = ProofOfTrust;
 	type WeightInfo = pallet_coali_ledger::weights::Margin<pallet_coali_ledger::weights::SubstrateWeight<Runtime>, 3>;
 }
+
 
 pub struct CurrentAuthor;
 impl frame_support::traits::Get<Option<AccountId>> for CurrentAuthor {

@@ -37,8 +37,10 @@ mod tests;
 #[cfg(feature = "runtime-benchmarks")]
 mod benchmarking;
 
+pub mod catalog;
 pub mod migrations;
 pub mod weights;
+pub use catalog::CATALOG_POSITIONS;
 pub use weights::WeightInfo;
 
 /// Opaque decision id (the Popolitica decision UUID bytes).
@@ -89,6 +91,9 @@ pub const DEFAULT_CATEGORIES: &[(u32, &[u8], Option<u32>)] = &[
 	(35, b"diaspora_minister", Some(19)),
 	(36, b"army_spokesperson", Some(2)),
 ];
+
+/// Country of the original 12 positions (ids 24-36). They are Israeli state posts.
+pub const DEFAULT_POSITION_COUNTRY: [u8; 2] = *b"IL";
 
 /// Max size of a decision's canonical JSON content (question and options).
 pub type MaxContentLen = frame_support::traits::ConstU32<8192>;
@@ -284,7 +289,10 @@ pub type SaltHex = [u8; 64];
 pub mod pallet {
 	use super::*;
 	use alloc::vec::Vec;
-	use frame_support::{pallet_prelude::*, traits::UnixTime};
+	use frame_support::{
+		pallet_prelude::*,
+		traits::UnixTime,
+	};
 	use frame_system::pallet_prelude::*;
 	use sp_runtime::traits::{IdentifyAccount, Verify};
 
@@ -373,12 +381,18 @@ pub mod pallet {
 		Position,
 	}
 
+	/// ISO 3166-1 alpha-2, uppercase ASCII. Written on a position; never on a domain.
+	pub type Country = [u8; 2];
+
 	#[derive(Encode, Decode, Clone, PartialEq, Eq, Debug, TypeInfo, MaxEncodedLen)]
 	pub struct CategoryInfo {
 		pub kind: CategoryKind,
 		/// The domain of a position (`None` for a domain).
 		pub domain: Option<u32>,
 		pub key: BoundedVec<u8, MaxCategoryKeyLen>,
+		/// Country of a position. `None` on a domain, and on a position migrated from before
+		/// the country was stored. New positions must name a country.
+		pub country: Option<Country>,
 	}
 
 	/// One vote opened after the decision closed: its option and salt, checked against the
@@ -410,8 +424,10 @@ pub mod pallet {
 	}
 
 	/// 1: the storage layout of runtime 204; 2: categories and trust counted per category
-	/// (runtime 207). See `migrations`.
-	pub(crate) const STORAGE_VERSION: StorageVersion = StorageVersion::new(2);
+	/// (runtime 207); 3: positions carry a country; 4: lookup registry and IL on the
+	/// original 12 positions. The public catalog is added afterwards in sudo batches.
+	/// See `migrations`.
+	pub(crate) const STORAGE_VERSION: StorageVersion = StorageVersion::new(4);
 
 	#[pallet::pallet]
 	#[pallet::storage_version(STORAGE_VERSION)]
@@ -530,6 +546,18 @@ pub mod pallet {
 	/// recorded before in an unregistered id were counted like domains and can still be revoked.
 	#[pallet::storage]
 	pub type Categories<T: Config> = StorageMap<_, Twox64Concat, u32, CategoryInfo, OptionQuery>;
+
+	/// Direct lookup of a category by its uniqueness key: a domain is unique by key; a
+	/// position is unique by (key, country). Duplicate checks read this map; they do not
+	/// scan the registry.
+	#[pallet::storage]
+	pub type CategoryByKey<T: Config> = StorageMap<
+		_,
+		Blake2_128Concat,
+		(CategoryKind, BoundedVec<u8, MaxCategoryKeyLen>, Option<Country>),
+		u32,
+		OptionQuery,
+	>;
 
 	/// Trusts currently recorded in a category (every app, every trusted address).
 	#[pallet::storage]
@@ -678,7 +706,21 @@ pub mod pallet {
 			for (id, key, domain) in DEFAULT_CATEGORIES {
 				let kind = if domain.is_some() { CategoryKind::Position } else { CategoryKind::Domain };
 				let key = BoundedVec::truncate_from(key.to_vec());
-				Categories::<T>::insert(id, CategoryInfo { kind, domain: *domain, key });
+				let country = if domain.is_some() { Some(DEFAULT_POSITION_COUNTRY) } else { None };
+				let info = CategoryInfo { kind, domain: *domain, key, country };
+				Categories::<T>::insert(id, info.clone());
+				Pallet::<T>::put_category_index(*id, &info);
+			}
+			for (id, key, domain, country) in CATALOG_POSITIONS {
+				let key = BoundedVec::truncate_from(key.to_vec());
+				let info = CategoryInfo {
+					kind: CategoryKind::Position,
+					domain: Some(*domain),
+					key,
+					country: Some(*country),
+				};
+				Categories::<T>::insert(id, info.clone());
+				Pallet::<T>::put_category_index(*id, &info);
 			}
 		}
 	}
@@ -720,7 +762,9 @@ pub mod pallet {
 		VotesRevealed { decision_id: DecisionId, count: u32 },
 		/// Every vote revealed: the chain's count, compared with the final totals.
 		ResultRecounted { decision_id: DecisionId, votes: u32, matches: bool },
-		CategorySet { id: u32, kind: CategoryKind, domain: Option<u32> },
+		CategorySet { id: u32, kind: CategoryKind, domain: Option<u32>, country: Option<Country> },
+		/// A sudo batch inserted this many catalog positions.
+		CatalogBatchSeeded { added: u32 },
 		/// Root toggled whether hybrid (sr25519 + ML-DSA-65) proofs are mandatory.
 		HybridRequiredSet { required: bool },
 	}
@@ -779,6 +823,13 @@ pub mod pallet {
 		TooManyReveals,
 		/// A position needs a registered domain; a domain has none.
 		BadDomain,
+		BadCountry,
+		CountryRequired,
+		CountryOnDomain,
+		/// Another category already uses this key (and country, for a position).
+		DuplicateCategory,
+		/// `seed_catalog_batch` needs a strictly positive limit.
+		BadCatalogBatch,
 		/// A category in use (trusts recorded) cannot change kind.
 		CategoryInUse,
 		/// Trust is given in categories of the registry only.
@@ -1164,27 +1215,46 @@ pub mod pallet {
 		/// Adds or updates a category of the common list (admin origin). A position names its
 		/// domain. A category with trusts recorded keeps its kind, so that its counts stay right.
 		#[pallet::call_index(12)]
-		#[pallet::weight(Weight::from_parts(20_000_000, 1_000).saturating_add(T::DbWeight::get().reads_writes(3, 1)))]
+		#[pallet::weight(Weight::from_parts(20_000_000, 1_000).saturating_add(T::DbWeight::get().reads_writes(5, 3)))]
 		pub fn set_category(
 			origin: OriginFor<T>,
 			id: u32,
 			kind: CategoryKind,
 			domain: Option<u32>,
 			key: BoundedVec<u8, MaxCategoryKeyLen>,
+			country: Option<Country>,
 		) -> DispatchResult {
 			T::AdminOrigin::ensure_origin(origin)?;
-			match (kind, domain) {
-				(CategoryKind::Domain, None) => {},
-				(CategoryKind::Position, Some(d)) => ensure!(
-					Categories::<T>::get(d).is_some_and(|c| c.kind == CategoryKind::Domain),
-					Error::<T>::BadDomain
-				),
+			match (kind, domain, country) {
+				(CategoryKind::Domain, None, None) => {},
+				(CategoryKind::Domain, None, Some(_)) => {
+					return Err(Error::<T>::CountryOnDomain.into())
+				},
+				(CategoryKind::Position, Some(d), Some(c)) => {
+					ensure!(
+						Categories::<T>::get(d).is_some_and(|c| c.kind == CategoryKind::Domain),
+						Error::<T>::BadDomain
+					);
+					ensure!(Self::is_country(&c), Error::<T>::BadCountry);
+				},
+				(CategoryKind::Position, Some(_), None) => {
+					return Err(Error::<T>::CountryRequired.into())
+				},
 				_ => return Err(Error::<T>::BadDomain.into()),
 			}
 			let was = Categories::<T>::get(id).map_or(CategoryKind::Domain, |c| c.kind);
 			ensure!(was == kind || CategoryUse::<T>::get(id) == 0, Error::<T>::CategoryInUse);
-			Categories::<T>::insert(id, CategoryInfo { kind, domain, key });
-			Self::deposit_event(Event::CategorySet { id, kind, domain });
+			ensure!(
+				!Self::category_taken(id, kind, &key, country),
+				Error::<T>::DuplicateCategory
+			);
+			if let Some(old) = Categories::<T>::get(id) {
+				Self::drop_category_index(&old);
+			}
+			let info = CategoryInfo { kind, domain, key, country };
+			Categories::<T>::insert(id, info.clone());
+			Self::put_category_index(id, &info);
+			Self::deposit_event(Event::CategorySet { id, kind, domain, country });
 			Ok(())
 		}
 
@@ -1199,6 +1269,50 @@ pub mod pallet {
 			HybridRequired::<T>::put(required);
 			Self::deposit_event(Event::HybridRequiredSet { required });
 			Ok(())
+		}
+
+		/// Inserts up to `limit` missing catalog positions. An id or a (key, country) already
+		/// present is skipped. Root only. Used after the upgrade, in several blocks.
+		#[pallet::call_index(14)]
+		#[pallet::weight(Weight::from_parts(20_000_000, 1_000).saturating_add(
+			T::DbWeight::get().reads_writes((*limit as u64).saturating_mul(3), (*limit as u64).saturating_mul(2))
+		))]
+		pub fn seed_catalog_batch(origin: OriginFor<T>, limit: u32) -> DispatchResultWithPostInfo {
+			T::AdminOrigin::ensure_origin(origin)?;
+			ensure!(limit > 0, Error::<T>::BadCatalogBatch);
+			let mut added = 0u32;
+			let mut reads = 1u64;
+			let mut writes = 0u64;
+			for (id, key, domain, country) in CATALOG_POSITIONS {
+				if added >= limit {
+					break;
+				}
+				reads += 1;
+				if Categories::<T>::contains_key(id) {
+					continue;
+				}
+				let key = BoundedVec::truncate_from(key.to_vec());
+				reads += 1;
+				if Self::category_taken(*id, CategoryKind::Position, &key, Some(*country)) {
+					continue;
+				}
+				let info = CategoryInfo {
+					kind: CategoryKind::Position,
+					domain: Some(*domain),
+					key,
+					country: Some(*country),
+				};
+				Categories::<T>::insert(id, info.clone());
+				Self::put_category_index(*id, &info);
+				writes += 2;
+				added += 1;
+			}
+			Self::deposit_event(Event::CatalogBatchSeeded { added });
+			Ok(Some(
+				Weight::from_parts(20_000_000, 1_000)
+					.saturating_add(T::DbWeight::get().reads_writes(reads, writes)),
+			)
+			.into())
 		}
 	}
 
@@ -1312,6 +1426,55 @@ pub mod pallet {
 		/// Whether trust in `category` is counted per app (a registered position).
 		pub fn is_position(category: u32) -> bool {
 			Categories::<T>::get(category).is_some_and(|c| c.kind == CategoryKind::Position)
+		}
+
+		fn is_country(country: &Country) -> bool {
+			country.iter().all(|b| b.is_ascii_uppercase())
+		}
+
+		pub(crate) fn category_index_key(
+			kind: CategoryKind,
+			key: &BoundedVec<u8, MaxCategoryKeyLen>,
+			country: Option<Country>,
+		) -> (CategoryKind, BoundedVec<u8, MaxCategoryKeyLen>, Option<Country>) {
+			(kind, key.clone(), country)
+		}
+
+		pub(crate) fn put_category_index(id: u32, info: &CategoryInfo) {
+			CategoryByKey::<T>::insert(
+				Self::category_index_key(info.kind, &info.key, info.country),
+				id,
+			);
+		}
+
+		pub(crate) fn drop_category_index(info: &CategoryInfo) {
+			CategoryByKey::<T>::remove(Self::category_index_key(info.kind, &info.key, info.country));
+		}
+
+		/// Rebuild the lookup map from the registry. Used by migrations; runtime lookups
+		/// read `CategoryByKey` directly.
+		pub(crate) fn rebuild_category_index() -> (u64, u64) {
+			let _ = CategoryByKey::<T>::clear(u32::MAX, None);
+			let mut reads = 1u64;
+			let mut writes = 1u64;
+			for (id, info) in Categories::<T>::iter() {
+				reads += 1;
+				Self::put_category_index(id, &info);
+				writes += 1;
+			}
+			(reads, writes)
+		}
+
+		/// A domain key is unique. A position key is unique inside its country, so France can
+		/// add its own prime minister next to Israel's.
+		pub(crate) fn category_taken(
+			id: u32,
+			kind: CategoryKind,
+			key: &BoundedVec<u8, MaxCategoryKeyLen>,
+			country: Option<Country>,
+		) -> bool {
+			CategoryByKey::<T>::get(Self::category_index_key(kind, key, country))
+				.is_some_and(|other_id| other_id != id)
 		}
 
 		/// Counts a trust edge given (`app`: the attester recording it) or revoked (`None`) in

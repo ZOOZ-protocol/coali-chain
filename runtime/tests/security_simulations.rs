@@ -360,7 +360,7 @@ mod blocked {
 				assert_ok!(trust(&g, &target, *cat));
 			}
 			// Made-up categories cannot multiply trust edges (runtime 208).
-			assert_noop!(trust(&g, &target, 200), L::<Runtime>::UnknownCategory);
+			assert_noop!(trust(&g, &target, 90_000), L::<Runtime>::UnknownCategory);
 			assert_eq!(pallet_coali_ledger::TrustReceived::<Runtime>::get(&target), 1);
 			assert_eq!(ProofOfTrust::score(&target), 1);
 		});
