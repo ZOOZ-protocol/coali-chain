@@ -136,6 +136,8 @@ export interface ChainCategory {
   key: string;
   kind: "domain" | "position";
   domain: number | null;
+  /** ISO 3166-1 alpha-2 of a position; null on a domain or on a migrated position with no country yet. */
+  country: string | null;
 }
 
 /** The chain's category registry (runtime 207), by id. */
@@ -149,6 +151,9 @@ export async function getCategories(api: ApiPromise): Promise<ChainCategory[]> {
         key: new TextDecoder().decode(c.key.toU8a(true)),
         kind: c.kind.isPosition ? ("position" as const) : ("domain" as const),
         domain: c.domain.isSome ? c.domain.unwrap().toNumber() : null,
+        country: c.country?.isSome
+          ? new TextDecoder().decode(c.country.unwrap().toU8a())
+          : null,
       };
     })
     .sort((a: ChainCategory, b: ChainCategory) => a.id - b.id);

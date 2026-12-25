@@ -17,6 +17,7 @@ export {
 export { formatZooz, parseZooz } from "./format.js";
 export * from "./categories.js";
 export * from "./explorer.js";
+export * from "./identity.js";
 export {
   ML_DSA_SEED_PREFIX,
   ML_DSA_65_PK_LEN,

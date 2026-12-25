@@ -171,27 +171,50 @@ test("token amounts", async () => {
 });
 
 // The common category list must be the chain's: same ids, keys and domains as DEFAULT_CATEGORIES
-// in pallets/coali-ledger/src/lib.rs (the registry seeded by runtime 207).
+// plus CATALOG_POSITIONS.
 test("category list matches the runtime registry", async () => {
   const { readFile } = await import("node:fs/promises");
   const { CATEGORIES, categoryName, isPosition } = await import("../dist/categories.js");
   const src = await readFile(new URL("../../pallets/coali-ledger/src/lib.rs", import.meta.url), "utf8");
+  const catalogSrc = await readFile(new URL("../../pallets/coali-ledger/src/catalog.rs", import.meta.url), "utf8");
   const block = src.slice(src.indexOf("pub const DEFAULT_CATEGORIES"), src.indexOf("];", src.indexOf("pub const DEFAULT_CATEGORIES")));
-  const runtime = [...block.matchAll(/\((\d+), b"([a-z_]+)", (None|Some\((\d+)\))\)/g)].map((m) => ({
+  const base = [...block.matchAll(/\((\d+), b"([a-z_]+)", (None|Some\((\d+)\))\)/g)].map((m) => ({
     id: Number(m[1]),
     key: m[2],
     domain: m[4] ? Number(m[4]) : undefined,
   }));
-  assert.equal(runtime.length, 36);
+  const extra = [...catalogSrc.matchAll(/\((\d+), b"([a-z0-9_]+)", (\d+), \*b"([A-Z]{2})"\)/g)].map((m) => ({
+    id: Number(m[1]),
+    key: m[2],
+    domain: Number(m[3]),
+    country: m[4],
+  }));
+  assert.equal(base.length, 36);
+  assert.ok(extra.length > 1000, `catalog too small: ${extra.length}`);
+  const runtime = [
+    ...base,
+    ...extra.map((c) => ({ id: c.id, key: c.key, domain: c.domain })),
+  ];
   assert.deepEqual(
     CATEGORIES.map((c) => ({ id: c.id, key: c.key, domain: c.domain })),
     runtime,
   );
+  const seen = new Set();
   for (const c of CATEGORIES) {
     assert.equal(c.kind === "position", c.domain !== undefined, c.key);
     if (c.domain) assert.equal(CATEGORIES.find((x) => x.id === c.domain)?.kind, "domain", c.key);
+    if (c.kind === "position") {
+      assert.ok(c.country && /^[A-Z]{2}$/.test(c.country), c.key);
+      const pair = `${c.country}:${c.key}`;
+      assert.equal(seen.has(pair), false, `duplicate ${pair}`);
+      seen.add(pair);
+    } else {
+      assert.equal(c.country, undefined, c.key);
+    }
   }
   assert.equal(categoryName(24, "fr"), "Premier ministre");
-  assert.equal(categoryName(99), "#99");
+  assert.equal(CATEGORIES.find((c) => c.id === 24)?.country, "IL");
+  assert.ok(CATEGORIES.some((c) => c.key === "prime_minister" && c.country === "FR"));
+  assert.equal(categoryName(90_000), "#90000");
   assert.ok(isPosition(24) && !isPosition(22));
 });

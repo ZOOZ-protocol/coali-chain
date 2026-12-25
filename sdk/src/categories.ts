@@ -4,12 +4,18 @@
  *
  * - A domain is a field of expertise, the same in every country: trust in a domain is counted
  *   across every app (`coaliLedger.trustReceivedIn(trusted, domain)`).
- * - A position is a post one runs for, within a domain. It has no country: the app (channel,
- *   then the voter's identity document) gives it one, so trust in a position is counted per app
+ * - A position is a post one runs for, within a domain. It carries a country on chain
+ *   (ISO 3166-1 alpha-2). The original 12 positions are Israeli (`IL`). The public catalog
+ *   (`catalog.ts`) adds official posts of other countries and of international organisations.
+ *   A post is an office, not a named office-holder. Trust in a position is counted per app
  *   (`coaliLedger.trustReceivedFor(trusted, app, position)`).
  *
  * Ids never change. New categories are added by the foundation on chain (`set_category`).
+ * A duplicate key (and country, for a position) is refused.
  */
+
+import { CATALOG_POSITIONS } from "./catalog.js";
+
 
 export type CategoryKind = "domain" | "position";
 
@@ -19,6 +25,8 @@ export interface Category {
   kind: CategoryKind;
   /** The domain of a position. */
   domain?: number;
+  /** ISO 3166-1 alpha-2 of a position. Unset on domains and on positions not yet given a country. */
+  country?: string;
   en: string;
   fr: string;
   he: string;
@@ -30,12 +38,13 @@ const p = (id: number, key: string, domain: number, en: string, fr: string, he: 
   key,
   kind: "position",
   domain,
+  country: "IL",
   en,
   fr,
   he,
 });
 
-export const CATEGORIES: readonly Category[] = [
+const BASE_CATEGORIES: readonly Category[] = [
   d(1, "economy", "Economy", "Économie", "כלכלה"),
   d(2, "security", "Security", "Sécurité", "ביטחון"),
   d(3, "education", "Education", "Éducation", "חינוך"),
@@ -73,6 +82,8 @@ export const CATEGORIES: readonly Category[] = [
   p(35, "diaspora_minister", 19, "Minister of Diaspora Affairs", "Ministre de la Diaspora", "השר לתפוצות"),
   p(36, "army_spokesperson", 2, "Army Spokesperson", "Porte-parole de l'armée", "דובר הצבא"),
 ];
+
+export const CATEGORIES: readonly Category[] = [...BASE_CATEGORIES, ...CATALOG_POSITIONS];
 
 const BY_ID = new Map(CATEGORIES.map((c) => [c.id, c]));
 
