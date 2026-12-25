@@ -9,7 +9,49 @@ Storage migrations so far run in the upgrade block (single-block). That is fine 
 before mainnet, any migration that walks a large map (trusts, votes) must be multi-block
 (`pallet-migrations`), so that an upgrade can never exceed a block's weight.
 
-## 209 — live since 2026-11-01 (block #251407)
+## 217 — not deployed
+
+Local runtime only. Live testnet is still **213**. No live `setCode`.
+
+| | |
+|---|---|
+| File | local cargo `coali_runtime.compact.compressed.wasm`, 818 092 bytes |
+| blake2-256 | `0x6dbe34267f4c7b4aa3c6c8dc2e0a0424f6e9e8c4f3223e47b52f5ad7efc5ddc3` |
+| Archive copy | `wasm-archive/217-t748u-coali_runtime.compact.compressed.wasm` |
+| spec / transaction version | 217 / 4 |
+| srtool | **not yet**. Do not `setCode` this file until a CI release hash matches it |
+| Changes | Identity pallet: KYC on a sub-address, no person code, no person country. Uncertified KYC stops at 8 of 16 slots. `register_app` holds 100 ZOOZ, refunded on `close_app` or when the app becomes certified, kept if suspended. `attestation_id` never restarts, even after `erase_kyc`. Certified vote and trust tickets, two exclusive counts. Catalog seeded after the upgrade in sudo batches. |
+
+The previous local 217 wasm (`0x21ab534d…164e0d`, 812 403 bytes) is obsolete.
+
+Before mainnet: replace the fixed call weights with measured benchmarks, including identity calls, and give `seed_catalog_batch` a weight that matches the catalog walk (declared cost today follows `limit`, while the call still scans the catalog).
+
+## 213 — live since 2026-12-06 (block #762008)
+
+| | |
+|---|---|
+| Source commit | `50ef44b` (`Bill post-quantum bytes at a reduced rate.`) |
+| File | on-chain `:code`, 749 317 bytes |
+| blake2-256 | `0xa8a4ebf3c27fad20079f1c22a70f5c0a771c99607d3576140c73706654061b3b` |
+| spec / transaction version | 213 / 4 |
+| Changes | ML-DSA bytes billed at a reduced rate; every other byte stays at the full per-byte rate. No GitHub `runtime-213` tag is published in this repository. |
+
+`setCode` in block [#762008](https://explorer.testnet.zooz.network/tx/762008-1). After the upgrade: `:code` hashes to the value above, spec 213, transaction version 4. Rechecked 25 Dec 2026: live head still spec 213, same `:code` hash.
+
+## 211 — 2026-12-06 (block #760763, replaced at #762008)
+
+| | |
+|---|---|
+| Release | [`runtime-211-rc2`](https://github.com/ZOOZ-protocol/coali-chain/releases/tag/runtime-211-rc2) (commit `dcee66e`) |
+| File | `coali_runtime.compact.compressed.wasm`, 752 719 bytes |
+| blake2-256 | `0x29911d36fe6e1ebd63298eb3b82d06726b0f2a11383e176b5f8cb9c6994cd7b1` |
+| Build | srtool (CI job "Reproducible runtime (srtool)"), package `coali-runtime`, runtime dir `runtime` |
+| spec / transaction version | 211 / 4 |
+| Changes | Post-quantum keys (`pallet-pq-keys`, `CheckPqSignature` before `CheckWeight` and `ChargeTransactionPayment`). Hybrid vote and trust proofs (v2) stay optional: `AttesterPqRequired` and `HybridRequired` default to off. `BlockLength` max is 2 MiB (a hybrid vote is about 5.5 KB). ChainTag for this testnet is `coali-01`; mainnet must use a different tag. |
+
+`setCode` via `scripts/e2e/set-code.mjs` in block [#760763](https://explorer.testnet.zooz.network/tx/760763-1). After the upgrade: `:code` hashes to the value above, spec 211, transaction version 4, blocks and finality continue. `AttesterPqRequired` and `HybridRequired` were not enabled.
+
+## 209 — 2026-11-01 to 2026-12-06 (block #251407, replaced at #760763)
 
 | | |
 |---|---|
