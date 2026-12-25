@@ -25,7 +25,8 @@
 //
 // Env: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, CHAIN_WS, CHAIN_NETWORK,
 //      CHAIN_TAG (8 chars, must match the runtime), ATTESTER_URI, VOTER_MASTER_SEED,
-//      IDENTITY_ATTESTER_URI (default: ATTESTER_URI), TRUST_BATCH_HOURS (default 0: immediate).
+//      IDENTITY_ATTESTER_URI (default: ATTESTER_URI), TRUST_BATCH_HOURS (default 0: immediate),
+//      CHAIN_TRANSFERS_ENABLED ("true" only on the Israel 3 relayer; unset stays off).
 // PQ (optional per signer): ATTESTER_MLDSA_SEED, TRUST_ATTESTER_MLDSA_SEED,
 //      IDENTITY_ATTESTER_MLDSA_SEED, KYC3_ATTESTER_MLDSA_SEED (32-byte hex).
 // Flags: --once (single tick), --interval=<seconds> (default 30).
@@ -47,6 +48,7 @@ import {
 } from "./voteCodec.mjs";
 import { voteSigningPlan } from "./votePlan.mjs";
 import { welcomeAction } from "./welcome.mjs";
+import { chainTransfersEnabled, claimed, isRequestId, queueAction, rememberSentAlert } from "./chainTransfers.mjs";
 import { createAlerts, isOutage } from "./alerts.mjs";
 import { mldsaKeypairFromUri, mldsaKeypairFromSeed, mldsaSign, mldsaVerify, parseSeedEnv } from "./mlDsa.mjs";
 import {
@@ -213,8 +215,6 @@ const giveUri = (userId, trustedId, version) =>
   version >= 2 ? `${MASTER}//coali//u//${userId}//trust//give//${trustedId}` : `${MASTER}//coali//u//${userId}//trust//give`;
 const giveKey = (userId, trustedId, version) => keyring.addFromUri(giveUri(userId, trustedId, version));
 
-const encU32 = (n) => api.createType("u32", n).toU8a();
-
 function loadAttesterMldsa(envName, pair) {
   try {
     const raw = process.env[envName];
@@ -235,6 +235,8 @@ const identityAttesterMldsa =
   identityAttester.address === attester.address
     ? attesterMldsa
     : loadAttesterMldsa("IDENTITY_ATTESTER_MLDSA_SEED", identityAttester);
+
+const encU32 = (n) => api.createType("u32", n).toU8a();
 
 function trustPayload(trusterPub, trustedPub, categoryId, action, nonce) {
   return trustPayloadV1Codec(trusterPub, trustedPub, categoryId, action, nonce, CHAIN_TAG, encU32);
@@ -284,14 +286,18 @@ else if (!(await api.query.coaliLedger.attesters(trustAttester.address)).isSome)
 const canAttestIdentities = (await api.query.proofOfTrust.identityAttesters(identityAttester.address)).isSome;
 if (!canAttestIdentities) log(`warning: ${identityAttester.address} is not an identity attester; trust from new addresses will not count for validators`);
 
-async function submit(tx, nonce, signer = attester) {
+async function submit(tx, nonce, signer = attester, hooks = {}) {
   const mldsa = await signerPqReady(signer);
+  let txHash = null;
   try {
     const { signed } = await signWithOptionalPq(api, tx, signer, {
       nonce,
       chainTag: CHAIN_TAG,
       mldsa,
     });
+    txHash = signed.hash.toHex();
+    // The hash exists once the extrinsic is signed. Persist it before broadcast.
+    if (hooks.onSigned) await hooks.onSigned(txHash);
     return await new Promise((resolve) => {
       let txHash = null;
       signed
@@ -307,7 +313,7 @@ async function submit(tx, nonce, signer = attester) {
         .catch((e) => resolve({ ok: false, txHash, error: e.message }));
     });
   } catch (e) {
-    return { ok: false, txHash: null, error: e.message };
+    return { ok: false, txHash: hooks.onSigned ? txHash : null, error: e.message };
   }
 }
 
@@ -776,6 +782,116 @@ async function payZoozWelcomes() {
   return paid;
 }
 
+const sentAlerted = new Set();
+const chainTransfersOn = chainTransfersEnabled({
+  flag: process.env.CHAIN_TRANSFERS_ENABLED,
+  network: NETWORK,
+  welcomeReady: Boolean(welcomeKey),
+});
+
+function patchRequest(id, status, body) {
+  return rest(`chain_transfer_requests?id=eq.${id}&status=eq.${status}`, {
+    method: "PATCH",
+    prefer: "return=representation",
+    body,
+  });
+}
+
+function patchHistory(txHash, body) {
+  return rest(`zooz_chain_transfers?network=eq.${NETWORK}&tx_hash=eq.${encodeURIComponent(txHash)}`, {
+    method: "PATCH",
+    body,
+  });
+}
+
+// Ops-wallet sends queued by Israel 3. Off on Emunify (the flag is unset) and on mainnet.
+// A row is claimed pending → sent before broadcast. A row left 'sent' is never sent again.
+async function payChainTransferRequests() {
+  if (!chainTransfersOn) return 0;
+  const parked = await rest("chain_transfer_requests?select=id&status=eq.sent&order=id.asc&limit=20");
+  for (const row of parked) {
+    if (!isRequestId(row.id) || !rememberSentAlert(row.id, sentAlerted)) continue;
+    await notify(`envoi ZOOZ laissé « sent » (${row.id}), pas renvoyé`);
+  }
+  const rows = await rest(
+    "chain_transfer_requests?select=id,user_id,to_address,amount,kind,allocation,super_admin_approved,status&status=eq.pending&order=id.asc&limit=20",
+  );
+  if (!rows?.length) return 0;
+  let paid = 0;
+  for (const row of rows) {
+    if (!isRequestId(row.id)) {
+      await notify("envoi ZOOZ ignoré : id illisible");
+      continue;
+    }
+    const decision = queueAction(row);
+    if (decision.action === "fail") {
+      await patchRequest(row.id, "pending", { status: "failed", error: decision.error });
+      continue;
+    }
+    if (decision.action !== "send") continue;
+    const taken = await patchRequest(row.id, "pending", {
+      status: "sent",
+      sent_at: new Date().toISOString(),
+      error: null,
+    });
+    if (!claimed(taken)) continue;
+    let tx;
+    try {
+      tx = api.tx.balances.transferKeepAlive(row.to_address, decision.planck);
+    } catch (e) {
+      if (isOutage(e)) throw e;
+      await patchRequest(row.id, "sent", { status: "failed", error: e.message });
+      continue;
+    }
+    let persisted = null;
+    const nonce = (await api.rpc.system.accountNextIndex(welcomeKey.address)).toNumber();
+    const res = await submit(tx, nonce, welcomeKey, {
+      onSigned: async (txHash) => {
+        await patchRequest(row.id, "sent", { tx_hash: txHash });
+        persisted = txHash;
+        try {
+          await rest("zooz_chain_transfers", {
+            method: "POST",
+            body: {
+              network: NETWORK,
+              tx_hash: txHash,
+              to_user_id: row.user_id,
+              from_address: welcomeKey.address,
+              to_address: row.to_address,
+              amount: decision.planck,
+              kind: row.kind,
+              allocation: row.allocation,
+              status: "submitted",
+            },
+          });
+        } catch (e) {
+          await notify(`historique de l'envoi ZOOZ ${row.id} non écrit (${txHash}) : ${e.message}`);
+        }
+      },
+    });
+    if (res.ok) {
+      await patchRequest(row.id, "sent", { status: "confirmed", tx_hash: persisted, error: null });
+      if (persisted) {
+        await patchHistory(persisted, {
+          status: "confirmed",
+          block_number: await blockNumber(res.blockHash),
+          confirmed_at: new Date().toISOString(),
+          error: null,
+        });
+      }
+      paid++;
+      continue;
+    }
+    await patchRequest(row.id, "sent", {
+      status: "failed",
+      error: res.error ?? "send failed",
+      ...(persisted ? { tx_hash: persisted } : {}),
+    });
+    if (persisted) await patchHistory(persisted, { status: "failed", error: res.error ?? "send failed" });
+  }
+  return paid;
+}
+
 // ---------------------------------------------------------------------------
 // KYC level 3 (Sumsub): the KYC-3 identity attester (KYC3_ATTESTER_URI) stamps the wallet address
 // of each approved KYC and withdraws it when the KYC is no longer approved or the wallet changed.
@@ -856,6 +972,8 @@ async function tick() {
   if (zoozConfirmed) log(`zooz: ${zoozConfirmed} transfers checked`);
   const welcomed = await step("envoi des ZOOZ de bienvenue refusé", payZoozWelcomes);
   if (welcomed) log(`zooz: ${welcomed} welcome transfers`);
+  const opsPaid = await step("envoi des ZOOZ ops refusé", payChainTransferRequests);
+  if (opsPaid) log(`zooz: ${opsPaid} ops transfers`);
   // Local wallet tests against the shared database: nothing else may run.
   if (process.env.ZOOZ_ONLY === "1") return;
   // Turns new votes (and inferred votes past their change window) into official votes,

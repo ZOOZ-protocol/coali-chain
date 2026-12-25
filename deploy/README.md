@@ -98,6 +98,12 @@ Par défaut, `CoreSeats` couvre toutes les places : pas de rotation. Pour l'acti
 sudo.sudo(proofOfTrust.setRotation(4, 12))
 ```
 
+## 5b. Wallets ops par app
+
+Voir [`docs/ops-wallets.md`](../docs/ops-wallets.md).  
+Israel 3 ops (testnet) : `5HZ3BvwCk44iArgPpTb3tGNCccqLZNad5b7PqCaLmrKmfe53` (100K ZOOZ).  
+Relayer Israel 3 : `deploy/relayer/relayer.israel3.env` + `docker compose --profile israel3 up -d relayer-israel3`.
+
 ## 6. Économie (pallet `zoozEconomy`)
 
 - Offre fixe de 759 643 640 ZOOZ (9 décimales) : le plafond de 770M moins les 10 356 360 ZOOZ brûlés sur BSC. Elle ne grandit jamais.
