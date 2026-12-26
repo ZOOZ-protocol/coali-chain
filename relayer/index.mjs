@@ -190,13 +190,10 @@ function merkleRoot(leaves) {
 // Chain
 // ---------------------------------------------------------------------------
 await cryptoWaitReady();
-const api = await ApiPromise.create({
-  provider: new WsProvider(env("CHAIN_WS", "ws://127.0.0.1:9944")),
-  noInitWarn: true,
-  signedExtensions: CHECK_PQ_SIGNED_EXTENSIONS,
-});
-ensurePqExtensionRegistered(api);
-const keyring = new Keyring({ type: "sr25519", ss58Format: api.registry.chainSS58 ?? 42 });
+// ML-DSA-65 keygen is synchronous. Doing it after the node socket is open blocks the
+// event loop long enough to miss websocket pings, and the next storage query then waits
+// forever. Derive every attester key first. Chain SS58 prefix is 42 (configs::SS58Prefix).
+const keyring = new Keyring({ type: "sr25519", ss58Format: 42 });
 const attester = keyring.addFromUri(env("ATTESTER_URI"));
 // Votes keep this key. Trusts use a second one so a trust nonce can never hold a vote.
 // Until TRUST_ATTESTER_URI is set and registered, trusts keep the vote key.
@@ -235,15 +232,23 @@ const identityAttesterMldsa =
   identityAttester.address === attester.address
     ? attesterMldsa
     : loadAttesterMldsa("IDENTITY_ATTESTER_MLDSA_SEED", identityAttester);
+const kyc3Key = process.env.KYC3_ATTESTER_URI ? keyring.addFromUri(process.env.KYC3_ATTESTER_URI) : null;
+const kyc3Mldsa = kyc3Key ? loadAttesterMldsa("KYC3_ATTESTER_MLDSA_SEED", kyc3Key) : null;
 
+const api = await ApiPromise.create({
+  provider: new WsProvider(env("CHAIN_WS", "ws://127.0.0.1:9944")),
+  noInitWarn: true,
+  signedExtensions: CHECK_PQ_SIGNED_EXTENSIONS,
+});
+ensurePqExtensionRegistered(api);
+if ((api.registry.chainSS58 ?? 42) !== 42) {
+  throw new Error(`chain SS58 prefix is ${api.registry.chainSS58}, relayer derived keys with 42`);
+}
 const encU32 = (n) => api.createType("u32", n).toU8a();
 
 function trustPayload(trusterPub, trustedPub, categoryId, action, nonce) {
   return trustPayloadV1Codec(trusterPub, trustedPub, categoryId, action, nonce, CHAIN_TAG, encU32);
 }
-
-let kyc3Key = null;
-let kyc3Mldsa = null;
 
 function mldsaForSigner(signer) {
   if (signer.address === attester.address) return attesterMldsa;
@@ -285,6 +290,7 @@ else if (!(await api.query.coaliLedger.attesters(trustAttester.address)).isSome)
 }
 const canAttestIdentities = (await api.query.proofOfTrust.identityAttesters(identityAttester.address)).isSome;
 if (!canAttestIdentities) log(`warning: ${identityAttester.address} is not an identity attester; trust from new addresses will not count for validators`);
+log(`connected, spec ${api.runtimeVersion.specVersion}`);
 
 async function submit(tx, nonce, signer = attester, hooks = {}) {
   const mldsa = await signerPqReady(signer);
@@ -897,8 +903,6 @@ async function payChainTransferRequests() {
 // of each approved KYC and withdraws it when the KYC is no longer approved or the wallet changed.
 // Which approvals a network receives (sandbox / production) is set in platform_settings.kyc_chain.
 // ---------------------------------------------------------------------------
-kyc3Key = process.env.KYC3_ATTESTER_URI ? keyring.addFromUri(process.env.KYC3_ATTESTER_URI) : null;
-kyc3Mldsa = kyc3Key ? loadAttesterMldsa("KYC3_ATTESTER_MLDSA_SEED", kyc3Key) : null;
 let kyc3Ready = null;
 
 async function syncKycAttestations() {
