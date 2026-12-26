@@ -58,6 +58,12 @@ pub trait WeightInfo {
 	fn register_decision(l: u32, ) -> Weight;
 	fn record_vote() -> Weight;
 	fn record_trust() -> Weight;
+	fn record_certified_vote() -> Weight {
+		Self::record_vote().saturating_mul(2)
+	}
+	fn record_certified_trust() -> Weight {
+		Self::record_trust().saturating_mul(2)
+	}
 	fn publish_snapshot(l: u32, ) -> Weight;
 	fn publish_content(l: u32, ) -> Weight;
 	fn publish_totals(l: u32, ) -> Weight;
@@ -625,10 +631,13 @@ impl<W: WeightInfo, const N: u64> WeightInfo for Margin<W, N> {
 	/// than a vote. `MaxTrustsPerBlock` (32 per attester) and the 15% block quota bound how
 	/// many of those writes a block can actually hold.
 	fn record_trust() -> Weight {
-		let w = W::record_trust();
-		let cpu = w.ref_time().saturating_sub(rocks(13, 9).ref_time());
-		let billed = rocks(7, 3);
-		Weight::from_parts(cpu.saturating_mul(N).saturating_add(billed.ref_time()), w.proof_size())
+		scale_cpu::<N>(W::record_trust(), 13, 9)
+	}
+	fn record_certified_vote() -> Weight {
+		W::record_certified_vote().saturating_mul(N)
+	}
+	fn record_certified_trust() -> Weight {
+		W::record_certified_trust().saturating_mul(N)
 	}
 	fn publish_snapshot(l: u32) -> Weight {
 		scale_cpu::<N>(W::publish_snapshot(l), 5, 4)

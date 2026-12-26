@@ -162,10 +162,14 @@ impl<T: Config> UncheckedOnRuntimeUpgrade for InnerMigrateV4ToV5<T> {
 			writes += 1;
 		}
 
+		let _ = UncertifiedCategoryUse::<T>::clear(u32::MAX, None);
 		let edges: alloc::vec::Vec<_> = TrustEdges::<T>::iter_keys().collect();
 		reads += edges.len() as u64;
-		for (_truster, _trusted, category) in edges {
-			UncertifiedCategoryUse::<T>::mutate(category, |n| *n = n.saturating_add(1));
+		for key in edges {
+			if CertifiedTrusts::<T>::contains_key(&key) {
+				continue;
+			}
+			UncertifiedCategoryUse::<T>::mutate(key.2, |n| *n = n.saturating_add(1));
 			writes += 1;
 		}
 

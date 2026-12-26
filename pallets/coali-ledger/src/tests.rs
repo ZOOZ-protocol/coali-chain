@@ -1163,7 +1163,7 @@ fn signed_vote_ticket(
 	voter: &AccountId32,
 	nullifier: [u8; 32],
 	level: u8,
-	counts_for_country: Option<[u8; 2]>,
+	counts_as_national: bool,
 ) -> CertifiedVoteTicket<AccountId32, MultiSignature> {
 	let issuer = ticket_issuer_pair();
 	let mut ticket = CertifiedVoteTicket {
@@ -1171,7 +1171,9 @@ fn signed_vote_ticket(
 		level,
 		over_18: true,
 		attester: ticket_issuer(),
-		counts_for_country,
+		counts_as_national,
+		nonce: crate::CertifiedVoteTicketNonces::<Test>::get(voter),
+		expires_at: START + 3_600_000,
 		signature: UserProof::Classic(MultiSignature::Sr25519(issuer.sign(&[0u8; 1]))),
 	};
 	let payload = Ledger::certified_vote_ticket_payload(&decision, voter, &ticket);
@@ -1185,7 +1187,7 @@ fn signed_trust_ticket(
 	category: u32,
 	nullifier: [u8; 32],
 	level: u8,
-	counts_for_country: Option<[u8; 2]>,
+	nonce: u32,
 ) -> CertifiedTrustTicket<AccountId32, MultiSignature> {
 	let issuer = ticket_issuer_pair();
 	let mut ticket = CertifiedTrustTicket {
@@ -1193,7 +1195,8 @@ fn signed_trust_ticket(
 		level,
 		over_18: true,
 		attester: ticket_issuer(),
-		counts_for_country,
+		nonce,
+		expires_at: START + 3_600_000,
 		signature: UserProof::Classic(MultiSignature::Sr25519(issuer.sign(&[0u8; 1]))),
 	};
 	let payload = Ledger::certified_trust_ticket_payload(truster, trusted, category, &ticket);
@@ -1213,11 +1216,57 @@ fn uncertified_vote_enters_only_the_uncertified_count() {
 }
 
 #[test]
+fn certified_ticket_expires_and_nonce_cannot_replay() {
+	new_test_ext().execute_with(|| {
+		register(D1);
+		let (voter, sig) = signed_vote("ttl1", D1, [7; 32], VoteKind::Direct);
+		let mut ticket = signed_vote_ticket(D1, &voter, [9; 32], 3, false);
+		ticket.expires_at = START + 86_400_000 + 1;
+		let payload = Ledger::certified_vote_ticket_payload(&D1, &voter, &ticket);
+		ticket.signature = UserProof::Classic(MultiSignature::Sr25519(ticket_issuer_pair().sign(&payload)));
+		assert_noop!(
+			Ledger::record_certified_vote(
+				origin(),
+				D1,
+				voter.clone(),
+				[7; 32],
+				VoteKind::Direct,
+				sig.clone(),
+				ticket
+			),
+			Error::<Test>::BadTicketExpiry
+		);
+		let ticket = signed_vote_ticket(D1, &voter, [9; 32], 3, false);
+		assert_ok!(Ledger::record_certified_vote(
+			origin(),
+			D1,
+			voter.clone(),
+			[7; 32],
+			VoteKind::Direct,
+			sig,
+			ticket.clone()
+		));
+		let d2 = [2; 16];
+		register(d2);
+		let (voter2, sig2) = signed_vote("ttl1", d2, [8; 32], VoteKind::Direct);
+		assert_eq!(voter2, voter);
+		let mut replay = ticket;
+		replay.nullifier = [1; 32];
+		let payload = Ledger::certified_vote_ticket_payload(&d2, &voter, &replay);
+		replay.signature = UserProof::Classic(MultiSignature::Sr25519(ticket_issuer_pair().sign(&payload)));
+		assert_noop!(
+			Ledger::record_certified_vote(origin(), d2, voter, [8; 32], VoteKind::Direct, sig2, replay),
+			Error::<Test>::BadTicketNonce
+		);
+	});
+}
+
+#[test]
 fn certified_vote_counts_only_as_certified_and_refuses_the_same_nullifier() {
 	new_test_ext().execute_with(|| {
 		register(D1);
 		let (voter, sig) = signed_vote("cert1", D1, [7; 32], VoteKind::Direct);
-		let ticket = signed_vote_ticket(D1, &voter, [9; 32], 3, None);
+		let ticket = signed_vote_ticket(D1, &voter, [9; 32], 3, false);
 		assert_ok!(Ledger::record_certified_vote(
 			origin(),
 			D1,
@@ -1234,7 +1283,7 @@ fn certified_vote_counts_only_as_certified_and_refuses_the_same_nullifier() {
 		assert!(VoteNullifiers::<Test>::contains_key(D1, [9; 32]));
 
 		let (other, sig2) = signed_vote("cert2", D1, [8; 32], VoteKind::Direct);
-		let ticket2 = signed_vote_ticket(D1, &other, [9; 32], 3, None);
+		let ticket2 = signed_vote_ticket(D1, &other, [9; 32], 3, false);
 		assert_noop!(
 			Ledger::record_certified_vote(
 				origin(),
@@ -1258,7 +1307,7 @@ fn certified_and_uncertified_votes_stay_in_separate_counts() {
 		register(D1);
 		assert_ok!(vote("mix-u", D1, [1; 32]));
 		let (voter, sig) = signed_vote("mix-c", D1, [2; 32], VoteKind::Direct);
-		let ticket = signed_vote_ticket(D1, &voter, [3; 32], 2, None);
+		let ticket = signed_vote_ticket(D1, &voter, [3; 32], 2, false);
 		assert_ok!(Ledger::record_certified_vote(
 			origin(),
 			D1,
@@ -1290,7 +1339,7 @@ fn certified_trust_counts_only_as_certified_and_refuses_the_same_nullifier() {
 	new_test_ext().execute_with(|| {
 		let trusted = account(&pair("TrustedC"));
 		let (truster, sig) = signed_trust("CitizenC", &trusted, 21, TrustAction::Give, 0);
-		let ticket = signed_trust_ticket(&truster, &trusted, 21, [4; 32], 3, None);
+		let ticket = signed_trust_ticket(&truster, &trusted, 21, [4; 32], 3, 0);
 		assert_ok!(Ledger::record_certified_trust(
 			origin(),
 			truster.clone(),
@@ -1305,7 +1354,7 @@ fn certified_trust_counts_only_as_certified_and_refuses_the_same_nullifier() {
 		assert_eq!(UncertifiedCategoryUse::<Test>::get(21), 0);
 
 		let (other, sig2) = signed_trust("CitizenC2", &trusted, 21, TrustAction::Give, 0);
-		let ticket2 = signed_trust_ticket(&other, &trusted, 21, [4; 32], 3, None);
+		let ticket2 = signed_trust_ticket(&other, &trusted, 21, [4; 32], 3, 0);
 		assert_noop!(
 			Ledger::record_certified_trust(
 				origin(),

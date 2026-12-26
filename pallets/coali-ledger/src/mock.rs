@@ -107,6 +107,8 @@ impl pallet_coali_ledger::Config for Test {
 	type OnTrustChanged = ();
 	type OnAttesterRemoved = RecordRemoval;
 	type IsCertifiedTicketIssuer = TicketIssuers;
+	type CertifiedTicketPq = ();
+	type MaxTicketTtl = frame_support::traits::ConstU64<86_400_000>;
 	type WeightInfo = ();
 }
 

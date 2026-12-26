@@ -112,9 +112,13 @@ pub const VOTE_CONTEXT_V2: &[u8] = b"coali/vote/v2";
 pub const TRUST_CONTEXT_V2: &[u8] = b"coali/trust/v2";
 pub const VOTE_LOG_CONTEXT: &[u8] = b"coali/votelog/v1";
 /// Ticket signed by a certified identity attester for one vote.
-pub const CERTIFIED_VOTE_TICKET_CONTEXT: &[u8] = b"zooz/ticket/vote/v1";
+pub const CERTIFIED_VOTE_TICKET_CONTEXT: &[u8] = b"zooz/ticket/vote/v2";
+/// Hybrid certified vote ticket: v2 fields plus `blake2_256(mldsa_pk)`.
+pub const CERTIFIED_VOTE_TICKET_CONTEXT_HYBRID: &[u8] = b"zooz/ticket/vote/v2-hybrid";
 /// Ticket signed by a certified identity attester for one trust.
-pub const CERTIFIED_TRUST_TICKET_CONTEXT: &[u8] = b"zooz/ticket/trust/v1";
+pub const CERTIFIED_TRUST_TICKET_CONTEXT: &[u8] = b"zooz/ticket/trust/v2";
+/// Hybrid certified trust ticket: v2 fields plus `blake2_256(mldsa_pk)`.
+pub const CERTIFIED_TRUST_TICKET_CONTEXT_HYBRID: &[u8] = b"zooz/ticket/trust/v2-hybrid";
 /// Merkle scheme of snapshots published from runtime 204: leaf = blake2(0x00 ‖ voter ‖
 /// commitment), node = blake2(0x01 ‖ left ‖ right). Older snapshots used version 1 (no prefix).
 pub const MERKLE_VERSION: u8 = 2;
@@ -373,8 +377,12 @@ pub mod pallet {
 		pub level: u8,
 		pub over_18: bool,
 		pub attester: AccountId,
-		/// Country this vote counts for, if any. Not the person's stored KYC country.
-		pub counts_for_country: Option<Country>,
+		/// True when the gateway counted this vote as national for the target position.
+		pub counts_as_national: bool,
+		/// One-time counter. Must equal `CertifiedVoteTicketNonces[voter]`.
+		pub nonce: u32,
+		/// Unix millis. At most 24 hours from chain time.
+		pub expires_at: u64,
 		pub signature: UserProof<Signature>,
 	}
 
@@ -385,7 +393,10 @@ pub mod pallet {
 		pub level: u8,
 		pub over_18: bool,
 		pub attester: AccountId,
-		pub counts_for_country: Option<Country>,
+		/// One-time counter. Must equal the trust call nonce (`TrustNonces[truster]`).
+		pub nonce: u32,
+		/// Unix millis. At most 24 hours from chain time.
+		pub expires_at: u64,
 		pub signature: UserProof<Signature>,
 	}
 
@@ -396,7 +407,7 @@ pub mod pallet {
 		pub level: u8,
 		pub over_18: bool,
 		pub attester: AccountId,
-		pub counts_for_country: Option<Country>,
+		pub counts_as_national: bool,
 		/// Level weight in thousandths: 3 → 1000, 2 → 800, 1 → 600.
 		pub weight_millis: u32,
 	}
@@ -408,8 +419,22 @@ pub mod pallet {
 		pub level: u8,
 		pub over_18: bool,
 		pub attester: AccountId,
-		pub counts_for_country: Option<Country>,
 		pub weight_millis: u32,
+	}
+
+	/// Registered ML-DSA key and mandatory PQ flag for certified ticket issuers.
+	pub trait CertifiedTicketPq<AccountId> {
+		fn registered_mldsa(who: &AccountId) -> Option<[u8; ML_DSA_65_PK_LEN]>;
+		fn attester_pq_required() -> bool;
+	}
+
+	impl<AccountId> CertifiedTicketPq<AccountId> for () {
+		fn registered_mldsa(_who: &AccountId) -> Option<[u8; ML_DSA_65_PK_LEN]> {
+			None
+		}
+		fn attester_pq_required() -> bool {
+			false
+		}
 	}
 
 	#[derive(Encode, Decode, Clone, PartialEq, Eq, Debug, TypeInfo, MaxEncodedLen)]
@@ -521,6 +546,11 @@ pub mod pallet {
 		type OnAttesterRemoved: OnAttesterRemoved<Self::AccountId>;
 		/// Gateway and approved identity attesters allowed to sign certified tickets.
 		type IsCertifiedTicketIssuer: Contains<Self::AccountId>;
+		/// PQ keys of ticket issuers. `()` disables the check (pallet tests).
+		type CertifiedTicketPq: CertifiedTicketPq<Self::AccountId>;
+		/// Longest ticket lifetime from chain time. 24 hours on runtime 217.
+		#[pallet::constant]
+		type MaxTicketTtl: Get<u64>;
 		type WeightInfo: WeightInfo;
 	}
 
@@ -579,6 +609,15 @@ pub mod pallet {
 	#[pallet::storage]
 	pub type CertifiedInternationalVoteCount<T: Config> =
 		StorageMap<_, Blake2_128Concat, DecisionId, u32, ValueQuery>;
+
+	/// Next certified vote ticket nonce for one voter address.
+	#[pallet::storage]
+	pub type CertifiedVoteTicketNonces<T: Config> =
+		StorageMap<_, Blake2_128Concat, T::AccountId, u32, ValueQuery>;
+
+	/// Next catalog position index inspected by `seed_catalog_batch`.
+	#[pallet::storage]
+	pub type CatalogSeedCursor<T: Config> = StorageValue<_, u32, ValueQuery>;
 
 	/// Certified tags of one vote. Absent on an uncertified vote.
 	#[pallet::storage]
@@ -867,7 +906,7 @@ pub mod pallet {
 			voter: T::AccountId,
 			nullifier: Hash32,
 			level: u8,
-			counts_for_country: Option<Country>,
+			counts_as_national: bool,
 		},
 		TrustRecorded {
 			truster: T::AccountId,
@@ -882,7 +921,6 @@ pub mod pallet {
 			category: u32,
 			nullifier: Hash32,
 			level: u8,
-			counts_for_country: Option<Country>,
 		},
 		SnapshotPublished {
 			decision_id: DecisionId,
@@ -993,6 +1031,10 @@ pub mod pallet {
 		/// This person already used a certified action in this scope.
 		NullifierUsed,
 		BadTicketCountry,
+		BadTicketExpiry,
+		BadTicketNonce,
+		/// Classic ticket refused because the issuer must present ML-DSA-65.
+		TicketPqRequired,
 		/// The end date can change only while the decision has no vote.
 		EndDateLocked,
 	}
@@ -1433,20 +1475,23 @@ pub mod pallet {
 		/// present is skipped. Root only. Used after the upgrade, in several blocks.
 		#[pallet::call_index(14)]
 		#[pallet::weight(Weight::from_parts(20_000_000, 1_000).saturating_add(
-			T::DbWeight::get().reads_writes((*limit as u64).saturating_mul(3), (*limit as u64).saturating_mul(2))
+			T::DbWeight::get().reads_writes((*limit as u64).saturating_mul(3).saturating_add(1), (*limit as u64).saturating_mul(2).saturating_add(1))
 		))]
 		pub fn seed_catalog_batch(origin: OriginFor<T>, limit: u32) -> DispatchResultWithPostInfo {
 			T::AdminOrigin::ensure_origin(origin)?;
 			ensure!(limit > 0, Error::<T>::BadCatalogBatch);
 			let mut added = 0u32;
+			let mut inspected = 0u32;
 			let mut reads = 1u64;
-			let mut writes = 0u64;
-			for (id, key, domain, country) in CATALOG_POSITIONS {
-				if added >= limit {
+			let mut writes = 1u64;
+			let start = CatalogSeedCursor::<T>::get() as usize;
+			for (id, key, domain, country) in CATALOG_POSITIONS.iter().skip(start) {
+				if inspected >= limit {
 					break;
 				}
+				inspected = inspected.saturating_add(1);
 				reads += 1;
-				if Categories::<T>::contains_key(id) {
+				if Categories::<T>::contains_key(*id) {
 					continue;
 				}
 				let key = BoundedVec::truncate_from(key.to_vec());
@@ -1460,11 +1505,12 @@ pub mod pallet {
 					key,
 					country: Some(*country),
 				};
-				Categories::<T>::insert(id, info.clone());
+				Categories::<T>::insert(*id, info.clone());
 				Self::put_category_index(*id, &info);
 				writes += 2;
 				added += 1;
 			}
+			CatalogSeedCursor::<T>::put((start as u32).saturating_add(inspected));
 			Self::deposit_event(Event::CatalogBatchSeeded { added });
 			Ok(Some(
 				Weight::from_parts(20_000_000, 1_000)
@@ -1476,7 +1522,7 @@ pub mod pallet {
 		/// Records a certified ZOOZ vote. The ticket is signed by the gateway or an approved
 		/// identity attester. The vote counts only in the certified count.
 		#[pallet::call_index(15)]
-		#[pallet::weight((T::WeightInfo::record_vote(), frame_support::dispatch::DispatchClass::Operational))]
+		#[pallet::weight((T::WeightInfo::record_certified_vote(), frame_support::dispatch::DispatchClass::Operational))]
 		pub fn record_certified_vote(
 			origin: OriginFor<T>,
 			decision_id: DecisionId,
@@ -1524,14 +1570,15 @@ pub mod pallet {
 					level: ticket.level,
 					over_18: ticket.over_18,
 					attester: ticket.attester.clone(),
-					counts_for_country: ticket.counts_for_country,
+					counts_as_national: ticket.counts_as_national,
 					weight_millis,
 				},
 			);
 			VoteNullifiers::<T>::insert(decision_id, ticket.nullifier, ());
+			CertifiedVoteTicketNonces::<T>::insert(&voter, ticket.nonce.saturating_add(1));
 			CertifiedVoteCount::<T>::mutate(decision_id, |n| *n = n.saturating_add(1));
 			CertifiedVoteWeight::<T>::mutate(decision_id, |n| *n = n.saturating_add(weight_millis as u64));
-			Self::note_certified_vote_bucket(decision_id, decision.category, ticket.counts_for_country);
+			Self::note_certified_vote_bucket(decision_id, decision.category, ticket.counts_as_national);
 			Self::deposit_event(Event::VoteRecorded {
 				decision_id,
 				voter: voter.clone(),
@@ -1543,14 +1590,14 @@ pub mod pallet {
 				voter,
 				nullifier: ticket.nullifier,
 				level: ticket.level,
-				counts_for_country: ticket.counts_for_country,
+				counts_as_national: ticket.counts_as_national,
 			});
 			Ok(())
 		}
 
 		/// Records a certified ZOOZ trust. Give needs a ticket. Revoke uses the stored edge.
 		#[pallet::call_index(16)]
-		#[pallet::weight(T::WeightInfo::record_trust())]
+		#[pallet::weight(T::WeightInfo::record_certified_trust())]
 		#[allow(clippy::too_many_arguments)]
 		pub fn record_certified_trust(
 			origin: OriginFor<T>,
@@ -1573,7 +1620,7 @@ pub mod pallet {
 					let ticket = ticket.ok_or(Error::<T>::BadTicketSignature)?;
 					ensure!(Categories::<T>::contains_key(category), Error::<T>::UnknownCategory);
 					ensure!(!TrustEdges::<T>::contains_key(&key), Error::<T>::AlreadyTrusted);
-					Self::verify_trust_ticket(&truster, &trusted, category, &ticket)?;
+					Self::verify_trust_ticket(&truster, &trusted, category, nonce, &ticket)?;
 					ensure!(!TrustNullifiers::<T>::contains_key(ticket.nullifier), Error::<T>::NullifierUsed);
 					Self::note_trust_change(&app, &key)?;
 					TrustEdges::<T>::insert(&key, frame_system::Pallet::<T>::block_number());
@@ -1586,7 +1633,6 @@ pub mod pallet {
 							level: ticket.level,
 							over_18: ticket.over_18,
 							attester: ticket.attester.clone(),
-							counts_for_country: ticket.counts_for_country,
 							weight_millis,
 						},
 					);
@@ -1604,7 +1650,6 @@ pub mod pallet {
 						category,
 						nullifier: ticket.nullifier,
 						level: ticket.level,
-						counts_for_country: ticket.counts_for_country,
 					});
 				},
 				TrustAction::Revoke => {
@@ -1912,6 +1957,10 @@ pub mod pallet {
 				.encode()
 		}
 
+		pub fn genesis_hash() -> T::Hash {
+			frame_system::Pallet::<T>::block_hash(BlockNumberFor::<T>::zero())
+		}
+
 		pub fn certified_vote_ticket_payload(
 			decision_id: &DecisionId,
 			voter: &T::AccountId,
@@ -1920,12 +1969,38 @@ pub mod pallet {
 			(
 				CERTIFIED_VOTE_TICKET_CONTEXT,
 				T::ChainTag::get(),
+				Self::genesis_hash(),
 				decision_id,
 				voter,
 				ticket.nullifier,
 				ticket.level,
 				ticket.over_18,
-				ticket.counts_for_country,
+				ticket.counts_as_national,
+				ticket.nonce,
+				ticket.expires_at,
+			)
+				.encode()
+		}
+
+		pub fn certified_vote_ticket_payload_hybrid(
+			decision_id: &DecisionId,
+			voter: &T::AccountId,
+			ticket: &CertifiedVoteTicket<T::AccountId, T::Signature>,
+			mldsa_pk: &[u8; ML_DSA_65_PK_LEN],
+		) -> Vec<u8> {
+			(
+				CERTIFIED_VOTE_TICKET_CONTEXT_HYBRID,
+				T::ChainTag::get(),
+				Self::genesis_hash(),
+				decision_id,
+				voter,
+				ticket.nullifier,
+				ticket.level,
+				ticket.over_18,
+				ticket.counts_as_national,
+				ticket.nonce,
+				ticket.expires_at,
+				blake2_256(mldsa_pk),
 			)
 				.encode()
 		}
@@ -1939,13 +2014,39 @@ pub mod pallet {
 			(
 				CERTIFIED_TRUST_TICKET_CONTEXT,
 				T::ChainTag::get(),
+				Self::genesis_hash(),
 				truster,
 				trusted,
 				category,
 				ticket.nullifier,
 				ticket.level,
 				ticket.over_18,
-				ticket.counts_for_country,
+				ticket.nonce,
+				ticket.expires_at,
+			)
+				.encode()
+		}
+
+		pub fn certified_trust_ticket_payload_hybrid(
+			truster: &T::AccountId,
+			trusted: &T::AccountId,
+			category: u32,
+			ticket: &CertifiedTrustTicket<T::AccountId, T::Signature>,
+			mldsa_pk: &[u8; ML_DSA_65_PK_LEN],
+		) -> Vec<u8> {
+			(
+				CERTIFIED_TRUST_TICKET_CONTEXT_HYBRID,
+				T::ChainTag::get(),
+				Self::genesis_hash(),
+				truster,
+				trusted,
+				category,
+				ticket.nullifier,
+				ticket.level,
+				ticket.over_18,
+				ticket.nonce,
+				ticket.expires_at,
+				blake2_256(mldsa_pk),
 			)
 				.encode()
 		}
@@ -1964,33 +2065,49 @@ pub mod pallet {
 			over_18: bool,
 			nullifier: &Hash32,
 			attester: &T::AccountId,
-			counts_for_country: Option<Country>,
+			expires_at: u64,
 		) -> DispatchResult {
 			ensure!((1..=3).contains(&level), Error::<T>::BadTicketLevel);
 			ensure!(over_18, Error::<T>::NotAdult);
 			ensure!(*nullifier != [0u8; 32], Error::<T>::BadNullifier);
 			ensure!(T::IsCertifiedTicketIssuer::contains(attester), Error::<T>::NotTicketIssuer);
-			if let Some(country) = counts_for_country {
-				ensure!(Self::is_country(&country), Error::<T>::BadTicketCountry);
-			}
+			let now = Self::now();
+			ensure!(expires_at > now, Error::<T>::BadTicketExpiry);
+			ensure!(
+				expires_at <= now.saturating_add(T::MaxTicketTtl::get()),
+				Error::<T>::BadTicketExpiry
+			);
 			Ok(())
+		}
+
+		fn ticket_needs_hybrid(attester: &T::AccountId) -> bool {
+			HybridRequired::<T>::get()
+				|| T::CertifiedTicketPq::attester_pq_required()
+				|| T::CertifiedTicketPq::registered_mldsa(attester).is_some()
 		}
 
 		fn verify_ticket_signature(
 			attester: &T::AccountId,
-			payload: &[u8],
+			classic_payload: &[u8],
+			hybrid_payload: impl FnOnce(&[u8; ML_DSA_65_PK_LEN]) -> Vec<u8>,
 			proof: &UserProof<T::Signature>,
 		) -> DispatchResult {
 			match proof {
 				UserProof::Classic(sig) => {
-					ensure!(!HybridRequired::<T>::get(), Error::<T>::HybridRequired);
-					ensure!(sig.verify(payload, attester), Error::<T>::BadTicketSignature);
+					ensure!(!Self::ticket_needs_hybrid(attester), Error::<T>::TicketPqRequired);
+					ensure!(sig.verify(classic_payload, attester), Error::<T>::BadTicketSignature);
 				},
 				UserProof::Hybrid { classic, mldsa_pk, mldsa_sig } => {
 					let pk = Self::mldsa_pk_array(mldsa_pk).ok_or(Error::<T>::BadTicketSignature)?;
 					let sig = Self::mldsa_sig_array(mldsa_sig).ok_or(Error::<T>::BadTicketSignature)?;
-					ensure!(classic.verify(payload, attester), Error::<T>::BadTicketSignature);
-					ensure!(verify_ml_dsa_65(&pk, &sig, payload), Error::<T>::BadTicketSignature);
+					if let Some(registered) = T::CertifiedTicketPq::registered_mldsa(attester) {
+						ensure!(registered == pk, Error::<T>::BadTicketSignature);
+					} else if Self::ticket_needs_hybrid(attester) {
+						return Err(Error::<T>::TicketPqRequired.into());
+					}
+					let payload = hybrid_payload(&pk);
+					ensure!(classic.verify(&payload[..], attester), Error::<T>::BadTicketSignature);
+					ensure!(verify_ml_dsa_65(&pk, &sig, &payload), Error::<T>::BadTicketSignature);
 				},
 			}
 			Ok(())
@@ -2006,16 +2123,26 @@ pub mod pallet {
 				ticket.over_18,
 				&ticket.nullifier,
 				&ticket.attester,
-				ticket.counts_for_country,
+				ticket.expires_at,
 			)?;
-			let payload = Self::certified_vote_ticket_payload(decision_id, voter, ticket);
-			Self::verify_ticket_signature(&ticket.attester, &payload, &ticket.signature)
+			ensure!(
+				CertifiedVoteTicketNonces::<T>::get(voter) == ticket.nonce,
+				Error::<T>::BadTicketNonce
+			);
+			let classic = Self::certified_vote_ticket_payload(decision_id, voter, ticket);
+			Self::verify_ticket_signature(
+				&ticket.attester,
+				&classic,
+				|pk| Self::certified_vote_ticket_payload_hybrid(decision_id, voter, ticket, pk),
+				&ticket.signature,
+			)
 		}
 
 		fn verify_trust_ticket(
 			truster: &T::AccountId,
 			trusted: &T::AccountId,
 			category: u32,
+			nonce: u32,
 			ticket: &CertifiedTrustTicket<T::AccountId, T::Signature>,
 		) -> DispatchResult {
 			Self::verify_ticket_fields(
@@ -2023,22 +2150,28 @@ pub mod pallet {
 				ticket.over_18,
 				&ticket.nullifier,
 				&ticket.attester,
-				ticket.counts_for_country,
+				ticket.expires_at,
 			)?;
-			let payload = Self::certified_trust_ticket_payload(truster, trusted, category, ticket);
-			Self::verify_ticket_signature(&ticket.attester, &payload, &ticket.signature)
+			ensure!(ticket.nonce == nonce, Error::<T>::BadTicketNonce);
+			let classic = Self::certified_trust_ticket_payload(truster, trusted, category, ticket);
+			Self::verify_ticket_signature(
+				&ticket.attester,
+				&classic,
+				|pk| Self::certified_trust_ticket_payload_hybrid(truster, trusted, category, ticket, pk),
+				&ticket.signature,
+			)
 		}
 
 		fn note_certified_vote_bucket(
 			decision_id: DecisionId,
 			category: u32,
-			counts_for_country: Option<Country>,
+			counts_as_national: bool,
 		) {
 			let Some(info) = Categories::<T>::get(category) else { return };
 			if info.kind != CategoryKind::Position {
 				return;
 			}
-			if info.country.is_some() && info.country == counts_for_country {
+			if counts_as_national {
 				CertifiedNationalVoteCount::<T>::mutate(decision_id, |n| *n = n.saturating_add(1));
 			} else {
 				CertifiedInternationalVoteCount::<T>::mutate(decision_id, |n| *n = n.saturating_add(1));
