@@ -15,16 +15,16 @@ Local runtime only. Live testnet is still **213**. No live `setCode`.
 
 | | |
 |---|---|
-| File | local cargo `coali_runtime.compact.compressed.wasm`, 818 092 bytes |
-| blake2-256 | `0x6dbe34267f4c7b4aa3c6c8dc2e0a0424f6e9e8c4f3223e47b52f5ad7efc5ddc3` |
-| Archive copy | `wasm-archive/217-t748u-coali_runtime.compact.compressed.wasm` |
+| File | local cargo `coali_runtime.compact.compressed.wasm`, 827 480 bytes |
+| blake2-256 | `0x70cb87f6d54ed22b8dac6d392f7f44fb49058a35a056dc9e40d7e16e245625bd` |
+| Archive copy | `wasm-archive/217-audit-coali_runtime.compact.compressed.wasm` |
 | spec / transaction version | 217 / 4 |
 | srtool | **not yet**. Do not `setCode` this file until a CI release hash matches it |
-| Changes | Identity pallet: KYC on a sub-address, no person code, no person country. Uncertified KYC stops at 8 of 16 slots. `register_app` holds 100 ZOOZ, refunded on `close_app` or when the app becomes certified, kept if suspended. `attestation_id` never restarts, even after `erase_kyc`. Certified vote and trust tickets, two exclusive counts. Catalog seeded after the upgrade in sudo batches. |
+| Changes | Identity pallet: KYC on a sub-address, no person code, no person country. One active KYC per app. Uncertified KYC stops at 8 of 16 slots. Suspended-app KYC reads as uncertified and frees its slot. `register_app` holds 100 ZOOZ, refunded on `close_app` or when the app becomes certified, kept if suspended. `set_app_attester` needs the attester consent signature. `attestation_id` never restarts, even after `erase_kyc`. Certified tickets v2 carry genesis hash, nonce and a 24 h cap. Vote tickets carry `counts_as_national`. Certified vote and trust are billed like the matching uncertified call. Two exclusive counts. Catalog seeded after the upgrade in sudo batches. |
 
-The previous local 217 wasm (`0x21ab534d…164e0d`, 812 403 bytes) is obsolete.
+The previous local 217 wasm (`0x6dbe3426…c5ddc3`, 818 092 bytes) is obsolete.
 
-Before mainnet: replace the fixed call weights with measured benchmarks, including identity calls, and give `seed_catalog_batch` a weight that matches the catalog walk (declared cost today follows `limit`, while the call still scans the catalog).
+Before mainnet: replace the fixed call weights with measured benchmarks, including identity calls and the certified calls (today declared as 2× the matching single-proof weight). `seed_catalog_batch` now walks at most `limit` catalog entries from `CatalogSeedCursor`.
 
 ## 213 — live since 2026-12-06 (block #762008)
 

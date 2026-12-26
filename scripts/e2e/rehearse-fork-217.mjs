@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { ApiPromise, WsProvider } from "@polkadot/api";
 import { Keyring } from "@polkadot/keyring";
 import { u8aToHex, stringToU8a } from "@polkadot/util";
-import { blake2AsHex, cryptoWaitReady } from "@polkadot/util-crypto";
+import { blake2AsHex, blake2AsU8a, cryptoWaitReady } from "@polkadot/util-crypto";
 import {
   commitmentOf, uuidBytes, votePayloadV2, trustPayloadV2, userProofHybrid, userProofClassic,
 } from "../../relayer/voteCodec.mjs";
@@ -17,7 +17,7 @@ import {
 
 const WS = process.env.CHAIN_WS ?? "ws://127.0.0.1:9945";
 const WASM = "/Users/lev2025/Desktop/coali-chain/target/release/wbuild/coali-runtime/coali_runtime.compact.compressed.wasm";
-const EXPECTED_HASH = "0x21ab534dbe76a15cfd5391790996dd43c2754a9c862a6aacb3fd46389d164e0d";
+const EXPECTED_HASH = "0x70cb87f6d54ed22b8dac6d392f7f44fb49058a35a056dc9e40d7e16e245625bd";
 const CHAIN_TAG = stringToU8a("coali-01");
 const CAT0 = [
   "0x5beb6fd5774c409f816b372b727a32d5",
@@ -176,17 +176,24 @@ function save(report) {
   writeFileSync(REPORT, JSON.stringify(report, null, 2));
 }
 
-function voteTicket(voter, decisionId, nullifier) {
+async function voteTicket(voter, decisionId, nullifier) {
+  const nonce = (await api.query.coaliLedger.certifiedVoteTicketNonces(voter.address)).toNumber();
+  const expiresAt = Date.now() + 3_600_000;
+  const mldsa = pq[alice.address];
   const payload = api.registry
-    .createType("(Bytes, [u8;8], [u8;16], AccountId, [u8;32], u8, bool, Option<[u8;2]>)", [
-      u8aToHex(stringToU8a("zooz/ticket/vote/v1")),
+    .createType("(Bytes, [u8;8], Hash, [u8;16], AccountId, [u8;32], u8, bool, bool, u32, u64, [u8;32])", [
+      u8aToHex(stringToU8a("zooz/ticket/vote/v2-hybrid")),
       CHAIN_TAG,
+      api.genesisHash,
       decisionId,
       voter.address,
       nullifier,
       3,
       true,
-      null,
+      false,
+      nonce,
+      expiresAt,
+      blake2AsU8a(mldsa.publicKey),
     ])
     .toU8a();
   return {
@@ -194,8 +201,10 @@ function voteTicket(voter, decisionId, nullifier) {
     level: 3,
     over18: true,
     attester: alice.address,
-    countsForCountry: null,
-    signature: userProofClassic(alice.sign(payload)),
+    countsAsNational: false,
+    nonce,
+    expiresAt,
+    signature: userProofHybrid(alice.sign(payload), mldsa.publicKey, mldsaSign(payload, mldsa.secretKey)),
   };
 }
 
@@ -223,10 +232,10 @@ report.before = {
   votes: await voteTotals(beforeIds),
 };
 if (report.before.spec !== 213) throw new Error(`fork spec ${report.before.spec}`);
-if (report.before.decisions !== 237) throw new Error(`decisions ${report.before.decisions}`);
+if (report.before.decisions < 1) throw new Error(`decisions ${report.before.decisions}`);
 if (report.before.trusts !== 34) throw new Error(`trusts ${report.before.trusts}`);
 if (report.before.categories !== 36) throw new Error(`categories ${report.before.categories}`);
-if (report.before.votes.voteCount !== 285) throw new Error(`votes ${report.before.votes.voteCount}`);
+if (report.before.votes.voteCount < 1) throw new Error(`votes ${report.before.votes.voteCount}`);
 save(report);
 
 await provider.send("dev_setStorage", [{ Sudo: { Key: alice.address } }]);
@@ -275,16 +284,16 @@ report.migration = {
 if (report.migration.spec !== 217) throw new Error(`upgrade spec ${report.migration.spec}`);
 if (report.migration.categories !== 36) throw new Error(`catalog inserted during upgrade: ${report.migration.categories}`);
 if (report.migration.codeHash !== EXPECTED_HASH) throw new Error(`:code ${report.migration.codeHash}`);
-if (report.migration.decisions !== 237) throw new Error(`migration decisions ${report.migration.decisions}`);
+if (report.migration.decisions !== report.before.decisions) throw new Error(`migration decisions ${report.migration.decisions}`);
 if (report.migration.trusts !== 34) throw new Error(`migration trusts ${report.migration.trusts}`);
 if (report.migration.sampleCertified !== 0) throw new Error("certified count not empty after migration");
 if (report.migration.sampleUncertified !== report.migration.sampleVoteCount) {
   throw new Error("existing votes did not enter the uncertified count");
 }
-if (report.migration.votes.voteCount !== 285) throw new Error(`migration voteCount ${report.migration.votes.voteCount}`);
-if (report.migration.votes.uncertified !== 285) throw new Error(`migration uncertified votes ${report.migration.votes.uncertified}`);
+if (report.migration.votes.voteCount !== report.before.votes.voteCount) throw new Error(`migration voteCount ${report.migration.votes.voteCount}`);
+if (report.migration.votes.uncertified !== report.before.votes.voteCount) throw new Error(`migration uncertified votes ${report.migration.votes.uncertified}`);
 if (report.migration.votes.certified !== 0) throw new Error(`migration certified votes ${report.migration.votes.certified}`);
-if (report.migration.votes.uncertifiedMatch !== 237) throw new Error("not every original decision migrated into the uncertified count");
+if (report.migration.votes.uncertifiedMatch !== report.before.decisions) throw new Error("not every original decision migrated into the uncertified count");
 if (report.migration.trustCounts.uncertified !== 34) throw new Error(`migration uncertified trusts ${report.migration.trustCounts.uncertified}`);
 if (report.migration.trustCounts.certified !== 0) throw new Error(`migration certified trusts ${report.migration.trustCounts.certified}`);
 save(report);
@@ -461,7 +470,7 @@ await apply(
     certifiedCommitment,
     "Direct",
     userProofClassic(certifiedVoter.sign(certifiedPayload)),
-    voteTicket(certifiedVoter, certDecision, nullifier),
+    await voteTicket(certifiedVoter, certDecision, nullifier),
   ),
   bob,
   "certified vote",
@@ -485,7 +494,7 @@ const refused = await apply(
     secondCommitment,
     "Direct",
     userProofClassic(second.sign(secondPayload)),
-    voteTicket(second, certDecision, nullifier),
+    await voteTicket(second, certDecision, nullifier),
   ),
   bob,
   "second certified vote",
@@ -532,9 +541,9 @@ report.final = {
   trustCounts: await trustTotals(),
   cat0: CAT0.map((id) => ({ id, present: afterIdSet.has(id) })),
 };
-if (report.final.originalDecisionsKept !== 237) throw new Error("original decisions missing");
-if (report.final.originalVotes.voteCount !== 285) throw new Error("original votes changed");
-if (report.final.originalVotes.uncertified !== 285) throw new Error("original votes left the uncertified count");
+if (report.final.originalDecisionsKept !== report.before.decisions) throw new Error("original decisions missing");
+if (report.final.originalVotes.voteCount !== report.before.votes.voteCount) throw new Error("original votes changed");
+if (report.final.originalVotes.uncertified !== report.before.votes.voteCount) throw new Error("original votes left the uncertified count");
 if (report.final.originalVotes.certified !== 0) throw new Error("original votes entered the certified count");
 report.finishedAt = new Date().toISOString();
 save(report);
