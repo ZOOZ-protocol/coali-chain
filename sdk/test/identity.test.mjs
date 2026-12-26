@@ -6,6 +6,7 @@ import {
   eraseKycCall,
   expireKycCall,
   revokeKycCall,
+  setAppAttesterCall,
 } from "../dist/identity.js";
 
 function mockApi() {
@@ -54,4 +55,12 @@ test("erase KYC is the holder call with no country and no person code", () => {
   const { api, calls } = mockApi();
   eraseKycCall(api);
   assert.deepEqual(calls, [{ method: "eraseKyc", args: [] }]);
+});
+
+test("setAppAttester carries the attester consent signature", () => {
+  const { api, calls } = mockApi();
+  setAppAttesterCall(api, 2, "5Attester", "0xsig");
+  assert.deepEqual(calls, [
+    { method: "setAppAttester", args: [2, "5Attester", "0xsig"] },
+  ]);
 });

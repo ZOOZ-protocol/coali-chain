@@ -733,7 +733,7 @@ async function runVerify(evt) {
   const out = document.getElementById("vf-out");
   out.innerHTML = `<div class="empty">${t("Checking…", "Vérification…")}</div>`;
   try {
-    const { blake2b } = await import("https://esm.sh/@noble/hashes@1.4.0/blake2b");
+    const { blake2b } = await import("./blake2b.js");
     const hash = blake2b(new TextEncoder().encode(`coali/commit/v1|${d}|${o}|${s}`), { dkLen: 32 });
     const mine = "0x" + Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join("");
     const id = "0x" + d.replace(/-/g, "");
@@ -760,7 +760,7 @@ window.runVerify = runVerify;
 
 async function votesPage(p) {
   const tab = p.tab || "votes";
-  const kinds = { votes: "coaliLedger.VoteRecorded,coaliLedger.CertifiedVoteRecorded", trusts: "coaliLedger.TrustRecorded,coaliLedger.CertifiedTrustRecorded", decisions: "coaliLedger.DecisionRegistered", results: "coaliLedger.SnapshotPublished", identity: "identity.KycAttested,identity.KycRevoked,identity.KycErased,identity.KycExpired,proofOfTrust.IdentityAttested" };
+  const kinds = { votes: "coaliLedger.VoteRecorded,coaliLedger.CertifiedVoteRecorded", trusts: "coaliLedger.TrustRecorded", decisions: "coaliLedger.DecisionRegistered", results: "coaliLedger.SnapshotPublished", identity: "identity.KycAttested,identity.KycRevoked,identity.KycErased,identity.KycExpired,proofOfTrust.IdentityAttested" };
   const names = { votes: t("Votes", "Votes"), trusts: "Trusts", decisions: t("Decisions", "Décisions"), results: t("Results", "Résultats"), identity: t("Identity", "Identité") };
   const rows = await get(`/events?kind=${kinds[tab]}&limit=50${p.before ? "&before=" + p.before : ""}`);
   const notes = {

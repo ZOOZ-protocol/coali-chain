@@ -169,6 +169,19 @@ function proofKindFromCall(method) {
   if (method.section === "coaliLedger" && method.method === "recordTrust") {
     return userProofKind(method.args[5]);
   }
+  if (method.section === "coaliLedger" && method.method === "recordCertifiedVote") {
+    const voter = userProofKind(method.args[4]);
+    const ticket = userProofKind(method.args[5]?.signature ?? method.args[5]);
+    if (voter === "Hybrid" || ticket === "Hybrid") return "Hybrid";
+    return voter ?? ticket;
+  }
+  if (method.section === "coaliLedger" && method.method === "recordCertifiedTrust") {
+    const truster = userProofKind(method.args[5]);
+    const ticket = method.args[6]?.signature ?? method.args[6];
+    const ticketKind = ticket ? userProofKind(ticket) : null;
+    if (truster === "Hybrid" || ticketKind === "Hybrid") return "Hybrid";
+    return truster ?? ticketKind;
+  }
   if (method.section === "utility" && (method.method === "batch" || method.method === "batchAll")) {
     const calls = method.args[0];
     const kinds = [];
@@ -227,19 +240,36 @@ function decodeKycList(raw) {
     attestedAt: asNum(r.attestedAt ?? r.attested_at),
     expiresAt: asNum(r.expiresAt ?? r.expires_at),
     certifiedZooz: asBool(r.certifiedZooz ?? r.certified_zooz),
+    appId: r.appId?.isSome ? r.appId.unwrap().toNumber() : (r.appId ?? r.app_id ?? null),
   }));
 }
 
+async function liveCertified(attester, appId) {
+  if (api.query.proofOfTrust?.identityAttesters) {
+    const gateway = await api.query.proofOfTrust.identityAttesters(attester);
+    if (gateway?.isSome) return true;
+  }
+  if (appId == null || !api.query.identity?.apps) return false;
+  const app = await api.query.identity.apps(appId);
+  if (!app || app.isNone) return false;
+  const info = app.unwrap();
+  return info.status.toString() === "Approved" && info.identityAttesterApproved.isTrue;
+}
+
+async function withLiveKyc(list) {
+  const out = [];
+  for (const row of list) {
+    out.push({ ...row, certifiedZooz: await liveCertified(row.attester, row.appId) });
+  }
+  return out;
+}
+
 function certifiedVoteTags(record) {
-  const country = record.countsForCountry ?? record.counts_for_country;
-  let countsForCountry = null;
-  if (country?.isSome) countsForCountry = Buffer.from(country.unwrap().toU8a()).toString("utf8");
-  else if (typeof country === "string") countsForCountry = country;
   return {
     level: asNum(record.level),
     over18: asBool(record.over18 ?? record.over_18),
     attester: record.attester?.toString?.() ?? String(record.attester),
-    countsForCountry,
+    countsAsNational: asBool(record.countsAsNational ?? record.counts_as_national),
     weightMillis: asNum(record.weightMillis ?? record.weight_millis),
   };
 }
@@ -1181,8 +1211,22 @@ const routes = {
   },
 
   events(p) {
-    const kinds = String(p.kind ?? "").split(",").filter(Boolean).map((k) => k.split("."));
-    if (!kinds.length) return [];
+    const raw = String(p.kind ?? "").split(",").map((k) => k.trim()).filter(Boolean);
+    if (!raw.length) return [];
+    if (raw.length > 16) {
+      const err = new Error("too many kind filters");
+      err.status = 400;
+      throw err;
+    }
+    const kinds = [];
+    for (const item of raw) {
+      if (!/^[A-Za-z0-9_]+\.[A-Za-z0-9_]+$/.test(item)) {
+        const err = new Error("bad kind filter");
+        err.status = 400;
+        throw err;
+      }
+      kinds.push(item.split("."));
+    }
     const where = kinds.map(() => "(section=? AND method=?)").join(" OR ");
     return q(`SELECT * FROM evs WHERE (${where}) AND n < ? ORDER BY n DESC, i DESC LIMIT ?`)
       .all(...kinds.flat(), before(p.before), lim(p.limit))
@@ -1205,7 +1249,7 @@ const routes = {
       api.query.pqKeys?.accountPqKeys?.(addr) ?? null,
       api.query.identity?.kycAttestations?.(addr) ?? null,
     ]);
-    const kyc = decodeKycList(kycRaw);
+    const kyc = await withLiveKyc(decodeKycList(kycRaw));
     // Per category from runtime 207: domains across apps, positions per app.
     const [inDomains, forPositions] = await Promise.all([
       api.query.coaliLedger.trustReceivedIn?.entries(addr) ?? [],
@@ -1313,7 +1357,8 @@ http
       res.end(out);
     } catch (e) {
       console.error(req.url, e);
-      res.writeHead(500).end(JSON.stringify({ error: "internal error" }));
+      const status = e?.status === 400 ? 400 : 500;
+      res.writeHead(status).end(JSON.stringify({ error: status === 400 ? e.message : "internal error" }));
     }
   })
   .listen(PORT, () => console.log(`scan API on :${PORT}, chain ${chainName}`));

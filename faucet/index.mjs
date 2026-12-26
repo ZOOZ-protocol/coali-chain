@@ -278,8 +278,8 @@ http
       else dripsByIp.set(ip, previousIp);
       saveState();
       json(res, 500, {
-        en: `Sending failed, please try again in a few minutes. (${e.message})`,
-        fr: `L'envoi a échoué, réessayez dans quelques minutes. (${e.message})`,
+        en: "Sending failed, please try again in a few minutes.",
+        fr: "L'envoi a échoué, réessayez dans quelques minutes.",
       });
     }
   })

@@ -17,6 +17,7 @@ export interface ChainKycAttestation {
   attestedAt: number;
   expiresAt: number;
   certifiedZooz: boolean;
+  appId: number | null;
 }
 
 export interface ChainApp {
@@ -31,7 +32,7 @@ export interface ChainApp {
 
 const q = (api: ApiPromise) => (api.query as any).identity;
 
-/** ISO 3166-1 alpha-2, uppercase. Used for position countries and ticket `counts_for_country`. */
+/** ISO 3166-1 alpha-2, uppercase. Used for position countries. Tickets carry `countsAsNational`, not a person country. */
 export function countryCode(country: string): string {
   const code = country.trim().toUpperCase();
   if (!/^[A-Z]{2}$/.test(code)) throw new Error("country must be ISO 3166-1 alpha-2");
@@ -54,7 +55,19 @@ function decodeAttestation(raw: any): ChainKycAttestation {
     attestedAt: asNumber(raw.attestedAt ?? raw.attested_at),
     expiresAt: asNumber(raw.expiresAt ?? raw.expires_at),
     certifiedZooz: Boolean(raw.certifiedZooz?.isTrue ?? raw.certifiedZooz ?? raw.certified_zooz),
+    appId: raw.appId?.isSome ? Number(raw.appId.unwrap().toString()) : (raw.appId ?? raw.app_id ?? null),
   };
+}
+
+async function liveCertified(api: ApiPromise, attester: string, appId: number | null): Promise<boolean> {
+  const pot = (api.query as any).proofOfTrust;
+  if (pot?.identityAttesters) {
+    const gateway = await pot.identityAttesters(attester);
+    if (gateway?.isSome) return true;
+  }
+  if (appId == null) return false;
+  const app = await getApp(api, appId);
+  return !!app && app.status === "Approved" && app.identityAttesterApproved;
 }
 
 /** All KYC attestations on one sub-address. Empty list if none. */
@@ -64,7 +77,12 @@ export async function getKycAttestations(
 ): Promise<ChainKycAttestation[]> {
   const rec = await q(api).kycAttestations(kycAddress);
   const list = Array.isArray(rec) ? rec : (rec.toJSON?.() ?? []);
-  return (list as unknown[]).map(decodeAttestation);
+  const decoded = (list as unknown[]).map(decodeAttestation);
+  const live = [];
+  for (const row of decoded) {
+    live.push({ ...row, certifiedZooz: await liveCertified(api, row.attester, row.appId) });
+  }
+  return live;
 }
 
 /** App registry entry, or null. */
@@ -115,6 +133,15 @@ export function expireKycCall(api: ApiPromise, kycAddress: string, attestationId
 
 export function registerAppCall(api: ApiPromise, company: string) {
   return (api.tx as any).identity.registerApp(company);
+}
+
+export function setAppAttesterCall(
+  api: ApiPromise,
+  appId: number,
+  attester: string,
+  attesterSignature: string,
+) {
+  return (api.tx as any).identity.setAppAttester(appId, attester, attesterSignature);
 }
 
 export function closeAppCall(api: ApiPromise, appId: number) {
