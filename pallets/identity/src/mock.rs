@@ -4,7 +4,8 @@ use frame_support::{
 	traits::{ConstU128, Contains},
 };
 use frame_system::EnsureRoot;
-use sp_runtime::{traits::IdentityLookup, AccountId32, BuildStorage};
+use sp_core::{sr25519, Pair};
+use sp_runtime::{traits::IdentityLookup, AccountId32, BuildStorage, MultiSignature, MultiSigner};
 
 type Block = frame_system::mocking::MockBlock<Test>;
 
@@ -56,6 +57,8 @@ parameter_types! {
 	pub const MaxAttestationsPerAddress: u32 = 16;
 	pub const MaxUncertifiedAttestationsPerAddress: u32 = 8;
 	pub const AppDeposit: u128 = 100 * UNIT;
+	pub const ChainTag: [u8; 8] = *b"id-test1";
+	pub const MaxKycDuration: u64 = TEN_YEARS_MS;
 	pub static Now: u64 = 1_800_000_000_000;
 }
 
@@ -70,22 +73,62 @@ pub const UNIT: u128 = 1_000_000_000;
 pub const ED: u128 = 1_000_000;
 pub const START: u64 = 1_800_000_000_000;
 pub const EXPIRY: u64 = START + 86_400_000;
+pub const TEN_YEARS_MS: u64 = 10 * 365 * 24 * 60 * 60 * 1_000;
 
 pub fn set_now(ms: u64) {
 	Now::set(ms);
 }
 
-pub const GATEWAY: AccountId32 = AccountId32::new([1u8; 32]);
-pub const APP_OWNER: AccountId32 = AccountId32::new([2u8; 32]);
-pub const APP_ATTESTER: AccountId32 = AccountId32::new([3u8; 32]);
-pub const STRANGER: AccountId32 = AccountId32::new([4u8; 32]);
-pub const KYC_A: AccountId32 = AccountId32::new([10u8; 32]);
-pub const KYC_B: AccountId32 = AccountId32::new([11u8; 32]);
+pub fn pair(seed: &str) -> sr25519::Pair {
+	sr25519::Pair::from_string(&format!("//{seed}"), None).expect("valid seed")
+}
+
+pub fn account(p: &sr25519::Pair) -> AccountId32 {
+	AccountId32::from(p.public().0)
+}
+
+pub fn gateway_pair() -> sr25519::Pair {
+	pair("Gateway")
+}
+pub fn app_owner_pair() -> sr25519::Pair {
+	pair("AppOwner")
+}
+pub fn app_attester_pair() -> sr25519::Pair {
+	pair("AppAttester")
+}
+pub fn stranger_pair() -> sr25519::Pair {
+	pair("Stranger")
+}
+pub fn kyc_a_pair() -> sr25519::Pair {
+	pair("KycA")
+}
+pub fn kyc_b_pair() -> sr25519::Pair {
+	pair("KycB")
+}
+
+pub fn gateway() -> AccountId32 {
+	account(&gateway_pair())
+}
+pub fn app_owner() -> AccountId32 {
+	account(&app_owner_pair())
+}
+pub fn app_attester() -> AccountId32 {
+	account(&app_attester_pair())
+}
+pub fn stranger() -> AccountId32 {
+	account(&stranger_pair())
+}
+pub fn kyc_a() -> AccountId32 {
+	account(&kyc_a_pair())
+}
+pub fn kyc_b() -> AccountId32 {
+	account(&kyc_b_pair())
+}
 
 pub struct GatewayAttesters;
 impl Contains<AccountId32> for GatewayAttesters {
 	fn contains(who: &AccountId32) -> bool {
-		*who == GATEWAY
+		*who == gateway()
 	}
 }
 
@@ -93,24 +136,42 @@ impl pallet_identity::Config for Test {
 	type AdminOrigin = EnsureRoot<AccountId32>;
 	type IsIdentityAttester = GatewayAttesters;
 	type Time = MockTime;
+	type Signature = MultiSignature;
+	type Signer = MultiSigner;
+	type ChainTag = ChainTag;
 	type MaxCompanyLen = MaxCompanyLen;
 	type MaxAttestationsPerAddress = MaxAttestationsPerAddress;
 	type MaxUncertifiedAttestationsPerAddress = MaxUncertifiedAttestationsPerAddress;
+	type MaxKycDuration = MaxKycDuration;
 	type Currency = Balances;
 	type RuntimeHoldReason = RuntimeHoldReason;
 	type AppDeposit = AppDeposit;
+}
+
+pub fn consent(app_id: u32, owner: &AccountId32, attester: &sr25519::Pair) -> MultiSignature {
+	let payload = pallet_identity::Pallet::<Test>::attester_consent_payload(app_id, owner);
+	MultiSignature::Sr25519(attester.sign(&payload))
+}
+
+pub fn bind_attester(owner: AccountId32, app_id: u32, attester: &sr25519::Pair) {
+	frame_support::assert_ok!(Identity::set_app_attester(
+		RuntimeOrigin::signed(owner.clone()),
+		app_id,
+		account(attester),
+		consent(app_id, &owner, attester),
+	));
 }
 
 pub fn new_test_ext() -> sp_io::TestExternalities {
 	let mut storage = frame_system::GenesisConfig::<Test>::default().build_storage().unwrap();
 	pallet_balances::GenesisConfig::<Test> {
 		balances: vec![
-			(GATEWAY, 1_000 * UNIT),
-			(APP_OWNER, 1_000 * UNIT),
-			(APP_ATTESTER, 1_000 * UNIT),
-			(STRANGER, 1_000 * UNIT),
-			(KYC_A, 1_000 * UNIT),
-			(KYC_B, 1_000 * UNIT),
+			(gateway(), 1_000 * UNIT),
+			(app_owner(), 1_000 * UNIT),
+			(app_attester(), 1_000 * UNIT),
+			(stranger(), 1_000 * UNIT),
+			(kyc_a(), 1_000 * UNIT),
+			(kyc_b(), 1_000 * UNIT),
 		],
 		..Default::default()
 	}

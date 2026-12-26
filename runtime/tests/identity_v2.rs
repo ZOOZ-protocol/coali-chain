@@ -7,7 +7,9 @@ use coali_runtime::{
 };
 use frame_support::{assert_noop, assert_ok};
 use pallet_identity::{AppStatus, KybStatus};
+use sp_core::Pair;
 use sp_keyring::Sr25519Keyring;
+use sp_runtime::MultiSignature;
 
 const START_MS: u64 = 1_800_000_000_000;
 const EXPIRY_MS: u64 = START_MS + 86_400_000;
@@ -86,7 +88,17 @@ fn approved_app_writes_certified_kyc() {
 	new_ext().execute_with(|| {
 		let company: frame_support::BoundedVec<u8, _> = b"Emunify".to_vec().try_into().unwrap();
 		assert_ok!(Identity::register_app(RuntimeOrigin::signed(bob()), company));
-		assert_ok!(Identity::set_app_attester(RuntimeOrigin::signed(bob()), 0, charlie()));
+		let consent = MultiSignature::Sr25519(
+			Sr25519Keyring::Charlie.pair().sign(
+				&pallet_identity::Pallet::<Runtime>::attester_consent_payload(0, &bob()),
+			),
+		);
+		assert_ok!(Identity::set_app_attester(
+			RuntimeOrigin::signed(bob()),
+			0,
+			charlie(),
+			consent
+		));
 		assert_ok!(Identity::set_app_status(RuntimeOrigin::root(), 0, AppStatus::Approved));
 		assert_ok!(Identity::set_app_kyb(RuntimeOrigin::root(), 0, KybStatus::Approved));
 		assert_ok!(Identity::set_app_identity_attester_approved(RuntimeOrigin::root(), 0, true));
