@@ -63,6 +63,7 @@ impl pallet_pq_keys::Config for Test {
 	type AdminOrigin = EnsureRoot<AccountId32>;
 	type IsLedgerAttester = LedgerAttesters;
 	type IsIdentityAttester = IdentityAttesters;
+	type CallProxyReal = ();
 	type WeightInfo = ();
 }
 

@@ -44,6 +44,17 @@ use sp_runtime::{
 /// Register / rotate payload context.
 pub const REGISTER_CONTEXT: &[u8] = b"coali/pq-register/v1";
 
+/// Extracts the `real` account of a proxy call, if any.
+pub trait CallProxyReal<Call, AccountId> {
+	fn proxy_real(call: &Call) -> Option<AccountId>;
+}
+
+impl<Call, AccountId> CallProxyReal<Call, AccountId> for () {
+	fn proxy_real(_call: &Call) -> Option<AccountId> {
+		None
+	}
+}
+
 /// ML-DSA-65 (FIPS 204) public key size.
 pub const ML_DSA_65_PK_LEN: usize = fips204::ml_dsa_65::PK_LEN;
 /// ML-DSA-65 (FIPS 204) signature size.
@@ -142,6 +153,8 @@ pub mod pallet {
 		type IsLedgerAttester: frame_support::traits::Contains<Self::AccountId>;
 		/// Identity attesters (incl. KYC-3 when that account is an identity attester).
 		type IsIdentityAttester: frame_support::traits::Contains<Self::AccountId>;
+		/// If the call is `proxy` / `proxy_announced`, the `real` account.
+		type CallProxyReal: CallProxyReal<Self::RuntimeCall, Self::AccountId>;
 		type WeightInfo: WeightInfo;
 	}
 
@@ -307,7 +320,7 @@ where
 	fn validate(
 		&self,
 		origin: <T::RuntimeCall as Dispatchable>::RuntimeOrigin,
-		_call: &T::RuntimeCall,
+		call: &T::RuntimeCall,
 		_info: &DispatchInfoOf<T::RuntimeCall>,
 		_len: usize,
 		_self_implicit: Self::Implicit,
@@ -325,6 +338,14 @@ where
 		let Ok(who) = frame_system::ensure_signed(origin.clone()) else {
 			return Ok((ValidTransaction::default(), (), origin));
 		};
+
+		if let Some(real) = T::CallProxyReal::proxy_real(call) {
+			if Pallet::<T>::has_pq_key(&real) ||
+				(AttesterPqRequired::<T>::get() && Pallet::<T>::is_attester(&real))
+			{
+				return Err(InvalidTransaction::BadProof.into());
+			}
+		}
 
 		if AttesterPqRequired::<T>::get() &&
 			Pallet::<T>::is_attester(&who) &&
