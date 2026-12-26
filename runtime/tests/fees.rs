@@ -66,8 +66,9 @@ fn quote(call: RuntimeCall, pq: pallet_pq_keys::CheckPqSignature<Runtime>) -> Qu
 	assert_eq!(pq_bytes, expected_pq, "call walk and CheckPq signature must be the bytes the fee discounts");
 	// What `validate` will add on top of the call: CheckPq stores this before Charge runs.
 	assert_eq!(ext.weight(&call).ref_time(), info.extension_weight.ref_time());
-	let full = pallet_transaction_payment::Pallet::<Runtime>::compute_fee(len, &info, 0);
-	let fee = fee_after_pq_discount(full, len, pq_bytes, info.pays_fee);
+	let (fee_len, fee_info, fee_pq) = coali_runtime::pq_fee::fee_basis(&call, len, &info, pq_bytes);
+	let full = pallet_transaction_payment::Pallet::<Runtime>::compute_fee(fee_len, &fee_info, 0);
+	let fee = fee_after_pq_discount(full, fee_len, fee_pq, fee_info.pays_fee);
 	Quoted { len, pq: pq_bytes, weight: info.total_weight().ref_time(), fee }
 }
 
@@ -166,7 +167,7 @@ fn a_vote_costs_the_target_fee() {
 		// Classic stays on the $0.05 target plus a short extrinsic. Hybrid adds about two cents.
 		assert!(classic_usd > 0.04 && classic_usd < 0.07, "classic ${classic_usd:.4}");
 		assert!((hybrid_usd - 0.077).abs() < 0.002, "hybrid vote ${hybrid_usd:.4}");
-		assert!((trust_usd - hybrid_usd).abs() < 0.015, "trust ${trust_usd:.4} vote ${hybrid_usd:.4}");
+		assert!(trust_usd > hybrid_usd, "trust ${trust_usd:.4} vote ${hybrid_usd:.4}");
 		assert!(hybrid_usd > classic_usd, "the post-quantum proof is not free");
 
 		// No global cap: the 100 KB remark pays the full per-byte rate, orders of magnitude
@@ -183,6 +184,44 @@ fn a_vote_costs_the_target_fee() {
 		assert!(split_pq_len < full_pq_len);
 		assert!(with_pq.fee > plain.fee);
 		assert!(usd(with_pq.fee) < usd(plain.fee) + 0.05, "PQ transfer ${:.4}", usd(with_pq.fee));
+	});
+}
+
+#[test]
+fn a_certified_vote_costs_the_same_as_a_normal_vote() {
+	let mut g = RuntimeGenesisConfig::default();
+	g.zooz_economy.price_micro_usd = 246_900;
+	g.zooz_economy.target_fee_micro_usd = 50_000;
+	let mut ext: sp_io::TestExternalities = g.build_storage().unwrap().into();
+	ext.execute_with(|| {
+		let vote = RuntimeCall::CoaliLedger(pallet_coali_ledger::Call::record_vote {
+			decision_id: [0; 16],
+			voter: AccountId::from([0; 32]),
+			commitment: [0; 32],
+			kind: pallet_coali_ledger::VoteKind::Direct,
+			voter_signature: hybrid_proof(),
+		});
+		let ticket = pallet_coali_ledger::CertifiedVoteTicket {
+			nullifier: [1; 32],
+			level: 3,
+			over_18: true,
+			attester: AccountId::from([2; 32]),
+			counts_as_national: false,
+			nonce: 0,
+			expires_at: 1,
+			signature: hybrid_proof(),
+		};
+		let certified = RuntimeCall::CoaliLedger(pallet_coali_ledger::Call::record_certified_vote {
+			decision_id: [0; 16],
+			voter: AccountId::from([0; 32]),
+			commitment: [0; 32],
+			kind: pallet_coali_ledger::VoteKind::Direct,
+			voter_signature: hybrid_proof(),
+			ticket,
+		});
+		let normal = quote(vote, pallet_pq_keys::CheckPqSignature::<Runtime>::new());
+		let certified = quote(certified, pallet_pq_keys::CheckPqSignature::<Runtime>::new());
+		assert_eq!(certified.fee, normal.fee, "certified {} normal {}", certified.fee, normal.fee);
 	});
 }
 

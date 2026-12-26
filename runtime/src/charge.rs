@@ -39,7 +39,7 @@ impl core::fmt::Debug for ChargeTransactionPayment {
 }
 
 pub enum Val {
-	Charge { tip: u128, who: AccountId, fee_with_tip: u128, pq_bytes: u32 },
+	Charge { tip: u128, who: AccountId, fee_with_tip: u128, pq_bytes: u32, lock_fee: bool },
 	NoCharge,
 }
 
@@ -49,6 +49,8 @@ pub enum Pre {
 		who: AccountId,
 		liquidity_info: <<Runtime as pallet_transaction_payment::Config>::OnChargeTransaction as OnChargeTransaction<Runtime>>::LiquidityInfo,
 		pq_bytes: u32,
+		lock_fee: bool,
+		prepaid_fee: u128,
 	},
 	NoCharge { refund: Weight },
 }
@@ -90,7 +92,9 @@ impl TransactionExtension<RuntimeCall> for ChargeTransactionPayment {
 		};
 		let tip = self.0;
 		let pq_bytes = pq_bytes_of(call);
-		let fee_with_tip = discounted(len as u32, info, tip, pq_bytes);
+		let lock_fee = pq_fee::equivalent_uncertified(call).is_some();
+		let (fee_len, fee_info, fee_pq) = pq_fee::fee_basis(call, len as u32, info, pq_bytes);
+		let fee_with_tip = discounted(fee_len, &fee_info, tip, fee_pq);
 		<Runtime as pallet_transaction_payment::Config>::OnChargeTransaction::can_withdraw_fee(
 			&who,
 			call,
@@ -106,7 +110,7 @@ impl TransactionExtension<RuntimeCall> for ChargeTransactionPayment {
 		);
 		Ok((
 			ValidTransaction { priority, ..Default::default() },
-			Val::Charge { tip, who, fee_with_tip, pq_bytes },
+			Val::Charge { tip, who, fee_with_tip, pq_bytes, lock_fee },
 			origin,
 		))
 	}
@@ -120,7 +124,7 @@ impl TransactionExtension<RuntimeCall> for ChargeTransactionPayment {
 		_len: usize,
 	) -> Result<Self::Pre, TransactionValidityError> {
 		match val {
-			Val::Charge { tip, who, fee_with_tip, pq_bytes } => {
+			Val::Charge { tip, who, fee_with_tip, pq_bytes, lock_fee } => {
 				let liquidity_info =
 					<Runtime as pallet_transaction_payment::Config>::OnChargeTransaction::withdraw_fee(
 						&who,
@@ -129,7 +133,7 @@ impl TransactionExtension<RuntimeCall> for ChargeTransactionPayment {
 						fee_with_tip,
 						tip,
 					)?;
-				Ok(Pre::Charge { tip, who, liquidity_info, pq_bytes })
+				Ok(Pre::Charge { tip, who, liquidity_info, pq_bytes, lock_fee, prepaid_fee: fee_with_tip })
 			},
 			Val::NoCharge => Ok(Pre::NoCharge { refund: self.weight(call) }),
 		}
@@ -142,13 +146,19 @@ impl TransactionExtension<RuntimeCall> for ChargeTransactionPayment {
 		len: usize,
 		_result: &DispatchResult,
 	) -> Result<Weight, TransactionValidityError> {
-		let (tip, who, liquidity_info, pq_bytes) = match pre {
-			Pre::Charge { tip, who, liquidity_info, pq_bytes } => (tip, who, liquidity_info, pq_bytes),
+		let (tip, who, liquidity_info, pq_bytes, lock_fee, prepaid_fee) = match pre {
+			Pre::Charge { tip, who, liquidity_info, pq_bytes, lock_fee, prepaid_fee } => {
+				(tip, who, liquidity_info, pq_bytes, lock_fee, prepaid_fee)
+			},
 			Pre::NoCharge { refund } => return Ok(refund),
 		};
 		let len = len as u32;
-		let full = pallet_transaction_payment::Pallet::<Runtime>::compute_actual_fee(len, info, post_info, tip);
-		let actual = pq_fee::fee_after_pq_discount(full, len, pq_bytes, post_info.pays_fee(info));
+		let actual = if lock_fee {
+			prepaid_fee
+		} else {
+			let full = pallet_transaction_payment::Pallet::<Runtime>::compute_actual_fee(len, info, post_info, tip);
+			pq_fee::fee_after_pq_discount(full, len, pq_bytes, post_info.pays_fee(info))
+		};
 		<Runtime as pallet_transaction_payment::Config>::OnChargeTransaction::correct_and_deposit_fee(
 			&who,
 			info,

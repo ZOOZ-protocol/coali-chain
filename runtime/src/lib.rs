@@ -8,7 +8,7 @@ pub mod apis;
 mod benchmarks;
 mod charge;
 pub mod configs;
-mod pq_fee;
+pub mod pq_fee;
 #[cfg(feature = "pq-poc")]
 pub mod pq_poc;
 

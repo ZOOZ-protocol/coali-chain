@@ -357,7 +357,20 @@ impl pallet_coali_ledger::Config for Runtime {
 	type OnTrustChanged = ProofOfTrust;
 	type OnAttesterRemoved = ProofOfTrust;
 	type IsCertifiedTicketIssuer = CertifiedTicketIssuers;
+	type CertifiedTicketPq = RuntimeTicketPq;
+	type MaxTicketTtl = ConstU64<{ 24 * 3_600 * 1_000 }>;
 	type WeightInfo = pallet_coali_ledger::weights::Margin<pallet_coali_ledger::weights::SubstrateWeight<Runtime>, 3>;
+}
+
+pub struct RuntimeTicketPq;
+impl pallet_coali_ledger::CertifiedTicketPq<AccountId> for RuntimeTicketPq {
+	fn registered_mldsa(who: &AccountId) -> Option<[u8; pallet_coali_ledger::ML_DSA_65_PK_LEN]> {
+		pallet_pq_keys::AccountPqKeys::<Runtime>::get(who)
+			.and_then(|pk| pk.as_slice().try_into().ok())
+	}
+	fn attester_pq_required() -> bool {
+		pallet_pq_keys::AttesterPqRequired::<Runtime>::get()
+	}
 }
 
 /// Gateway identity attesters, plus approved app attesters allowed to issue certified tickets.
@@ -404,15 +417,21 @@ parameter_types! {
 	pub const IdentityMaxAttestationsPerAddress: u32 = 16;
 	pub const IdentityMaxUncertifiedAttestationsPerAddress: u32 = 8;
 	pub const IdentityAppDeposit: Balance = 100 * UNIT;
+	/// Ten years, in unix milliseconds.
+	pub const IdentityMaxKycDuration: u64 = 10 * 365 * 24 * 60 * 60 * 1_000;
 }
 
 impl pallet_identity::Config for Runtime {
 	type AdminOrigin = frame_system::EnsureRoot<AccountId>;
 	type IsIdentityAttester = IdentityAttesterSet;
 	type Time = Timestamp;
+	type Signature = super::Signature;
+	type Signer = <super::Signature as sp_runtime::traits::Verify>::Signer;
+	type ChainTag = CoaliChainTag;
 	type MaxCompanyLen = IdentityMaxCompanyLen;
 	type MaxAttestationsPerAddress = IdentityMaxAttestationsPerAddress;
 	type MaxUncertifiedAttestationsPerAddress = IdentityMaxUncertifiedAttestationsPerAddress;
+	type MaxKycDuration = IdentityMaxKycDuration;
 	type Currency = Balances;
 	type RuntimeHoldReason = RuntimeHoldReason;
 	type AppDeposit = IdentityAppDeposit;
@@ -422,9 +441,23 @@ impl pallet_pq_keys::Config for Runtime {
 	type ChainTag = CoaliChainTag;
 	type AdminOrigin = frame_system::EnsureRoot<AccountId>;
 	type IsLedgerAttester = ApprovedApps;
-	type IsIdentityAttester = IdentityAttesterSet;
+	type IsIdentityAttester = CertifiedTicketIssuers;
+	type CallProxyReal = RuntimeProxyReal;
 	type WeightInfo =
 		pallet_pq_keys::weights::Margin<pallet_pq_keys::weights::SubstrateWeight<Runtime>, 3>;
+}
+
+pub struct RuntimeProxyReal;
+impl pallet_pq_keys::CallProxyReal<RuntimeCall, AccountId> for RuntimeProxyReal {
+	fn proxy_real(call: &RuntimeCall) -> Option<AccountId> {
+		match call {
+			RuntimeCall::Proxy(pallet_proxy::Call::proxy { real, .. })
+			| RuntimeCall::Proxy(pallet_proxy::Call::proxy_announced { real, .. }) => {
+				<Runtime as frame_system::Config>::Lookup::lookup(real.clone()).ok()
+			},
+			_ => None,
+		}
+	}
 }
 
 /// Validators of the current session, which share the block rewards.

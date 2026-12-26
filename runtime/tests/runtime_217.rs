@@ -4,11 +4,12 @@
 
 use codec::Encode;
 use coali_runtime::{
-	AccountId, BuildStorage, CoaliLedger, Identity, Runtime, RuntimeGenesisConfig, RuntimeOrigin,
-	System, UNIT,
+	AccountId, BuildStorage, CoaliLedger, Identity, Runtime, RuntimeCall, RuntimeGenesisConfig,
+	RuntimeOrigin, System, UNIT,
 };
 use frame_support::{
 	assert_noop, assert_ok,
+	dispatch::GetDispatchInfo,
 	traits::{GetStorageVersion, OnRuntimeUpgrade, StorageVersion},
 	BoundedVec,
 };
@@ -17,7 +18,11 @@ use pallet_coali_ledger::{
 	VoteCount, VoteKind, VoteNullifiers, CATALOG_POSITIONS, DEFAULT_CATEGORIES,
 };
 use sp_core::{sr25519, Pair};
-use sp_runtime::MultiSignature;
+use sp_runtime::{
+	traits::{TransactionExtension, TxBaseImplication},
+	transaction_validity::{InvalidTransaction, TransactionSource},
+	MultiSignature,
+};
 
 const START_MS: u64 = 1_800_000_000_000;
 const ENDS_MS: u64 = START_MS + 7_200_000;
@@ -105,7 +110,9 @@ fn signed_ticket(
 		level: 3,
 		over_18: true,
 		attester: attester(),
-		counts_for_country: None,
+		counts_as_national: false,
+		nonce: 0,
+		expires_at: START_MS + 3_600_000,
 		signature: UserProof::Classic(MultiSignature::Sr25519(issuer.sign(&[0u8; 1]))),
 	};
 	let payload = CoaliLedger::certified_vote_ticket_payload(&D1, voter, &ticket);
@@ -477,21 +484,50 @@ fn t11_holder_erases_kyc_and_old_votes_stay() {
 #[test]
 fn t12_open_app_cannot_block_certified_kyc() {
 	ext().execute_with(|| {
-		let owner = named("alice");
-		let spam = named("spam-attester");
 		let company: BoundedVec<u8, coali_runtime::configs::IdentityMaxCompanyLen> =
 			b"OpenApp".to_vec().try_into().unwrap();
-		assert_ok!(Identity::register_app(RuntimeOrigin::signed(owner.clone()), company));
-		assert_ok!(Identity::set_app_attester(RuntimeOrigin::signed(owner), 0, spam.clone()));
-		for _ in 0..8 {
+		for i in 0..8 {
+			let owner_pair = key(&format!("//spam-owner-{i}"));
+			let attester_pair = key(&format!("//spam-attester-{i}"));
+			let owner = acc(&owner_pair);
+			let spam = acc(&attester_pair);
+			let _ = pallet_balances::Pallet::<Runtime>::force_set_balance(
+				RuntimeOrigin::root(),
+				sp_runtime::MultiAddress::Id(owner.clone()),
+				1_000 * UNIT,
+			);
+			assert_ok!(Identity::register_app(RuntimeOrigin::signed(owner.clone()), company.clone()));
+			let consent = MultiSignature::Sr25519(attester_pair.sign(
+				&pallet_identity::Pallet::<Runtime>::attester_consent_payload(i, &owner),
+			));
+			assert_ok!(Identity::set_app_attester(
+				RuntimeOrigin::signed(owner),
+				i,
+				spam.clone(),
+				consent
+			));
 			assert_ok!(Identity::attest_kyc(
-				RuntimeOrigin::signed(spam.clone()),
+				RuntimeOrigin::signed(spam),
 				kyc(),
 				1,
 				true,
 				EXPIRY_MS
 			));
 		}
+		let owner_pair = key("//spam-owner-8");
+		let attester_pair = key("//spam-attester-8");
+		let owner = acc(&owner_pair);
+		let spam = acc(&attester_pair);
+		let _ = pallet_balances::Pallet::<Runtime>::force_set_balance(
+			RuntimeOrigin::root(),
+			sp_runtime::MultiAddress::Id(owner.clone()),
+			1_000 * UNIT,
+		);
+		assert_ok!(Identity::register_app(RuntimeOrigin::signed(owner.clone()), company));
+		let consent = MultiSignature::Sr25519(attester_pair.sign(
+			&pallet_identity::Pallet::<Runtime>::attester_consent_payload(8, &owner),
+		));
+		assert_ok!(Identity::set_app_attester(RuntimeOrigin::signed(owner), 8, spam.clone(), consent));
 		assert_noop!(
 			Identity::attest_kyc(RuntimeOrigin::signed(spam), kyc(), 1, true, EXPIRY_MS),
 			pallet_identity::Error::<Runtime>::TooManyUncertifiedAttestations
@@ -506,5 +542,88 @@ fn t12_open_app_cannot_block_certified_kyc() {
 		let list = pallet_identity::KycAttestations::<Runtime>::get(kyc());
 		assert_eq!(list.len(), 9);
 		assert!(list[8].certified_zooz);
+	});
+}
+
+#[test]
+fn classic_ticket_is_refused_when_attester_pq_is_required() {
+	ext().execute_with(|| {
+		register();
+		assert_ok!(pallet_pq_keys::Pallet::<Runtime>::set_attester_pq_required(
+			RuntimeOrigin::root(),
+			true
+		));
+		let (voter, sig) = signed_vote("pq-ticket", [7; 32]);
+		let ticket = signed_ticket(&voter, [9; 32]);
+		assert_noop!(
+			CoaliLedger::record_certified_vote(
+				as_attester(),
+				D1,
+				voter,
+				[7; 32],
+				VoteKind::Direct,
+				sig,
+				ticket
+			),
+			pallet_coali_ledger::Error::<Runtime>::TicketPqRequired
+		);
+	});
+}
+
+#[test]
+fn proxy_cannot_bypass_pq_for_a_registered_account_or_required_attester() {
+	ext().execute_with(|| {
+		let pk = pallet_pq_keys::MlDsa65Public::try_from(vec![
+			1u8;
+			pallet_pq_keys::ML_DSA_65_PK_LEN
+		])
+		.expect("pk length");
+		pallet_pq_keys::AccountPqKeys::<Runtime>::insert(named("alice"), pk);
+
+		let remark = RuntimeCall::System(frame_system::Call::remark { remark: b"x".to_vec() });
+		let proxy_alice = RuntimeCall::Proxy(pallet_proxy::Call::proxy {
+			real: named("alice").into(),
+			force_proxy_type: None,
+			call: Box::new(remark.clone()),
+		});
+		let check = pallet_pq_keys::CheckPqSignature::<Runtime>::new();
+		let info = proxy_alice.get_dispatch_info();
+		let implication = TxBaseImplication(&proxy_alice);
+		let err = check
+			.validate(
+				RuntimeOrigin::signed(named("bob")),
+				&proxy_alice,
+				&info,
+				proxy_alice.encoded_size(),
+				(),
+				&implication,
+				TransactionSource::External,
+			)
+			.unwrap_err();
+		assert_eq!(err, InvalidTransaction::BadProof.into());
+
+		assert_ok!(pallet_pq_keys::Pallet::<Runtime>::set_attester_pq_required(
+			RuntimeOrigin::root(),
+			true
+		));
+		let proxy_attester = RuntimeCall::Proxy(pallet_proxy::Call::proxy {
+			real: attester().into(),
+			force_proxy_type: None,
+			call: Box::new(remark),
+		});
+		let info = proxy_attester.get_dispatch_info();
+		let implication = TxBaseImplication(&proxy_attester);
+		let err = check
+			.validate(
+				RuntimeOrigin::signed(named("bob")),
+				&proxy_attester,
+				&info,
+				proxy_attester.encoded_size(),
+				(),
+				&implication,
+				TransactionSource::External,
+			)
+			.unwrap_err();
+		assert_eq!(err, InvalidTransaction::BadProof.into());
 	});
 }
