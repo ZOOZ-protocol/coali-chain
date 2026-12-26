@@ -67,6 +67,7 @@ impl Contains<AccountId32> for IdentityAttesters {
 }
 
 impl pallet_pq_keys::Config for PqTest {
+	type CallProxyReal = ();
 	type ChainTag = ChainTag;
 	type AdminOrigin = EnsureRoot<AccountId32>;
 	type IsLedgerAttester = LedgerAttesters;

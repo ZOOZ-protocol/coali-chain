@@ -25,9 +25,11 @@ sp-core = { git = "https://github.com/paritytech/polkadot-sdk.git", tag = "polka
 sp-io = { git = "https://github.com/paritytech/polkadot-sdk.git", tag = "polkadot-stable2606-3", default-features = true }
 sp-runtime = { git = "https://github.com/paritytech/polkadot-sdk.git", tag = "polkadot-stable2606-3", default-features = true }
 pallet-utility = { git = "https://github.com/paritytech/polkadot-sdk.git", tag = "polkadot-stable2606-3", default-features = true }
-fips204 = { version = "0.5.0", default-features = false, features = ["ml-dsa-65", "default-rng"] }
+fips204 = { version = "0.5.2", default-features = false, features = ["ml-dsa-65", "default-rng"] }
 pallet-coali-ledger = { path = "../pallets/coali-ledger", default-features = true }
 pallet-pq-keys = { path = "../pallets/pq-keys", default-features = true }
+pallet-identity = { path = "../pallets/identity", default-features = true }
+pallet-balances = { git = "https://github.com/paritytech/polkadot-sdk.git", tag = "polkadot-stable2606-3", default-features = true }
 
 [lib]
 path = "src/lib.rs"
@@ -63,6 +65,13 @@ bench = false
 [[bin]]
 name = "check_pq_signature"
 path = "fuzz_targets/check_pq_signature.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "runtime_217_calls"
+path = "fuzz_targets/runtime_217_calls.rs"
 test = false
 doc = false
 bench = false

@@ -32,7 +32,7 @@ fuzz_target!(|data: &[u8]| {
 
 	// 4) Try decoding as record_vote / record_trust wrappers with a call index prefix.
 	// Call index 3 = record_vote, 4 = record_trust (see pallet call_index).
-	for idx in [3u8, 4u8] {
+	for idx in [3u8, 4u8, 14u8, 15u8, 16u8, 17u8] {
 		let mut buf = Vec::with_capacity(1 + data.len());
 		buf.push(idx);
 		buf.extend_from_slice(data);
@@ -60,6 +60,22 @@ fuzz_target!(|data: &[u8]| {
 						truster_signature,
 						AccountId32::new([0u8; 32]),
 					);
+				},
+				LedgerCall::record_certified_vote { voter_signature, ticket, .. } => {
+					let _ = (voter_signature, ticket.signature, ticket.nonce, ticket.counts_as_national);
+				},
+				LedgerCall::record_certified_trust { truster_signature, ticket, action, .. } => {
+					let _ = (
+						truster_signature,
+						ticket.map(|t| t.signature),
+						matches!(action, TrustAction::Give | TrustAction::Revoke),
+					);
+				},
+				LedgerCall::change_ends_at { ends_at, .. } => {
+					let _ = ends_at;
+				},
+				LedgerCall::seed_catalog_batch { limit } => {
+					let _ = limit;
 				},
 				_ => {},
 			}

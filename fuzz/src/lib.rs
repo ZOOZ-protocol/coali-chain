@@ -5,7 +5,9 @@
 pub mod ledger_mock;
 pub mod pq_mock;
 
-pub use ledger_mock::{new_ledger_ext, LedgerCall, LedgerTest};
+pub use ledger_mock::{
+	new_ledger_ext, FuzzIdentity, FuzzLedger, IdentityCall, LedgerCall, LedgerOrigin, LedgerTest,
+};
 pub use pq_mock::{
 	account, new_pq_ext, pair, remark_call, validate_ext, ChainTag, PqKeys, PqTest, RuntimeCall,
 	RuntimeOrigin as PqOrigin,
