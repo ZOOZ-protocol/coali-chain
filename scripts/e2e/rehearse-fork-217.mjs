@@ -183,6 +183,10 @@ function reservedOf(account) {
   return api.query.system.account(account.address).then((info) => BigInt(info.data.reserved.toString()));
 }
 
+async function chainNow() {
+  return (await api.query.timestamp.now()).toNumber();
+}
+
 function consent(appId, owner, attester) {
   const payload = api.registry
     .createType("(Bytes, [u8;8], u32, AccountId)", [
@@ -195,7 +199,8 @@ function consent(appId, owner, attester) {
   return { Sr25519: u8aToHex(attester.sign(payload)) };
 }
 
-async function voteTicket(voter, decisionId, nullifier, expiresAt = Date.now() + 3_600_000) {
+async function voteTicket(voter, decisionId, nullifier, expiresAt) {
+  if (expiresAt === undefined) expiresAt = (await chainNow()) + 3_600_000;
   const nonce = (await api.query.coaliLedger.certifiedVoteTicketNonces(voter.address)).toNumber();
   const mldsa = pq[alice.address];
   const payload = api.registry
@@ -384,7 +389,7 @@ async function replay(label, attester, decisionUuid, category) {
     options: [{ id: "no", text: "No" }, { id: "yes", text: "Yes" }],
     question: `${label} fork 217 replay?`,
   }));
-  const endsAt = Date.now() + 2 * 3600_000;
+  const endsAt = (await chainNow()) + 2 * 3600_000;
   await apply(
     api.tx.coaliLedger.registerDecision(id, u8aToHex(content), category, endsAt, 10),
     attester,
@@ -455,7 +460,7 @@ await provider.send("dev_setStorage", [{
 }]);
 await newBlock();
 await connect();
-const expiresAt = Date.now() + 86_400_000;
+const expiresAt = (await chainNow()) + 86_400_000;
 await apply(api.tx.identity.attestKyc(kyc.address, 3, true, expiresAt), alice, "attestKyc");
 report.kycWritten = (await api.query.identity.kycAttestations(kyc.address)).toJSON();
 if (!report.kycWritten?.length) throw new Error("KYC missing");
@@ -467,7 +472,7 @@ const certContent = u8aToHex(stringToU8a(JSON.stringify({
   question: "certified 217?",
 })));
 await apply(
-  api.tx.coaliLedger.registerDecision(certDecision, certContent, 21, Date.now() + 2 * 3600_000, 10),
+  api.tx.coaliLedger.registerDecision(certDecision, certContent, 21, (await chainNow()) + 2 * 3600_000, 10),
   bob,
   "certified registerDecision",
 );
@@ -554,7 +559,7 @@ const expired = await apply(
     expiredCommitment,
     "Direct",
     userProofClassic(expiredVoter.sign(expiredPayload)),
-    await voteTicket(expiredVoter, certDecision, new Uint8Array(32).fill(8), Date.now() - 1000),
+    await voteTicket(expiredVoter, certDecision, new Uint8Array(32).fill(8), await chainNow()),
   ),
   bob,
   "expired certified vote",
@@ -636,10 +641,10 @@ await provider.send("dev_setStorage", [{
 }]);
 await newBlock();
 await connect();
-const kycExpiresAt = Date.now() + 86_400_000;
+const kycExpiresAt = (await chainNow()) + 86_400_000;
 for (let i = 0; i < 8; i++) {
   await apply(api.tx.identity.registerApp(`Open${i}`), spamOwners[i], `register open ${i}`);
-  const appId = i + 1;
+  const appId = (await api.query.identity.nextAppId()).toNumber() - 1;
   await apply(
     api.tx.identity.setAppAttester(appId, spamAttesters[i].address, consent(appId, spamOwners[i], spamAttesters[i])),
     spamOwners[i],
@@ -652,8 +657,9 @@ for (let i = 0; i < 8; i++) {
   );
 }
 await apply(api.tx.identity.registerApp("Open9"), ninthOwner, "register open 9");
+const ninthAppId = (await api.query.identity.nextAppId()).toNumber() - 1;
 await apply(
-  api.tx.identity.setAppAttester(9, ninthAttester.address, consent(9, ninthOwner, ninthAttester)),
+  api.tx.identity.setAppAttester(ninthAppId, ninthAttester.address, consent(ninthAppId, ninthOwner, ninthAttester)),
   ninthOwner,
   "bind open 9",
 );
