@@ -15,9 +15,11 @@ import {
   CHECK_PQ_SIGNED_EXTENSIONS, ensurePqExtensionRegistered, signWithOptionalPq,
 } from "../../relayer/pqExtension.mjs";
 
-const WS = process.env.CHAIN_WS ?? "ws://127.0.0.1:9945";
-const WASM = "/Users/lev2025/Desktop/coali-chain/target/release/wbuild/coali-runtime/coali_runtime.compact.compressed.wasm";
-const EXPECTED_HASH = "0x70cb87f6d54ed22b8dac6d392f7f44fb49058a35a056dc9e40d7e16e245625bd";
+const WS = process.env.CHAIN_WS ?? "ws://127.0.0.1:9947";
+const WASM = process.env.WASM ?? "/Users/lev2025/Desktop/coali-chain/target/release/wbuild/coali-runtime/coali_runtime.compact.compressed.wasm";
+const EXPECTED_HASH = process.env.EXPECTED_HASH ?? "0x49eb6faa5cd12baa9147ec44b194444cf36e31186351d19bd31c69d46e003832";
+const UNIT = 1_000_000_000n;
+const DEPOSIT = 100n * UNIT;
 const CHAIN_TAG = stringToU8a("coali-01");
 const CAT0 = [
   "0x5beb6fd5774c409f816b372b727a32d5",
@@ -36,6 +38,7 @@ const keyring = new Keyring({ type: "sr25519", ss58Format: 42 });
 const alice = keyring.addFromUri("//Alice");
 const bob = keyring.addFromUri("//Bob");
 const charlie = keyring.addFromUri("//Charlie");
+const dave = keyring.addFromUri("//Dave");
 const pq = {
   [alice.address]: mldsaKeypairFromUri("//Alice//217//pq"),
   [bob.address]: mldsaKeypairFromUri("//Bob//217//pq"),
@@ -176,9 +179,24 @@ function save(report) {
   writeFileSync(REPORT, JSON.stringify(report, null, 2));
 }
 
-async function voteTicket(voter, decisionId, nullifier) {
+function reservedOf(account) {
+  return api.query.system.account(account.address).then((info) => BigInt(info.data.reserved.toString()));
+}
+
+function consent(appId, owner, attester) {
+  const payload = api.registry
+    .createType("(Bytes, [u8;8], u32, AccountId)", [
+      u8aToHex(stringToU8a("zooz/identity/attester/v1")),
+      CHAIN_TAG,
+      appId,
+      owner.address,
+    ])
+    .toU8a();
+  return { Sr25519: u8aToHex(attester.sign(payload)) };
+}
+
+async function voteTicket(voter, decisionId, nullifier, expiresAt = Date.now() + 3_600_000) {
   const nonce = (await api.query.coaliLedger.certifiedVoteTicketNonces(voter.address)).toNumber();
-  const expiresAt = Date.now() + 3_600_000;
   const mldsa = pq[alice.address];
   const payload = api.registry
     .createType("(Bytes, [u8;8], Hash, [u8;16], AccountId, [u8;32], u8, bool, bool, u32, u64, [u8;32])", [
@@ -213,6 +231,7 @@ await connect();
 
 const wasm = readFileSync(WASM);
 const wasmHash = blake2AsHex(wasm, 256);
+if (!EXPECTED_HASH) throw new Error("EXPECTED_HASH is required");
 if (wasmHash !== EXPECTED_HASH) throw new Error(`wasm hash ${wasmHash}`);
 report.wasm = { bytes: wasm.length, hash: wasmHash };
 
@@ -273,6 +292,8 @@ report.migration = {
   hasCertifiedVote: !!api.tx.coaliLedger.recordCertifiedVote,
   hasChangeEndsAt: !!api.tx.coaliLedger.changeEndsAt,
   hasEraseKyc: !!api.tx.identity?.eraseKyc,
+  hasCloseApp: !!api.tx.identity?.closeApp,
+  hasSetAppDeposit: !!api.tx.identity?.setAppDeposit,
   attestArgs: api.tx.identity.attestKyc.meta.args.map((a) => a.name.toString()),
   codeHash: blake2AsHex((await api.rpc.state.getStorage("0x3a636f6465")).unwrap(), 256),
   sampleVoteCount: (await api.query.coaliLedger.voteCount(sampleDecision)).toNumber(),
@@ -282,6 +303,8 @@ report.migration = {
   trustCounts: await trustTotals(),
 };
 if (report.migration.spec !== 217) throw new Error(`upgrade spec ${report.migration.spec}`);
+if (!report.migration.hasCloseApp) throw new Error("closeApp missing");
+if (!report.migration.hasSetAppDeposit) throw new Error("setAppDeposit missing");
 if (report.migration.categories !== 36) throw new Error(`catalog inserted during upgrade: ${report.migration.categories}`);
 if (report.migration.codeHash !== EXPECTED_HASH) throw new Error(`:code ${report.migration.codeHash}`);
 if (report.migration.decisions !== report.before.decisions) throw new Error(`migration decisions ${report.migration.decisions}`);
@@ -324,6 +347,7 @@ await provider.send("dev_setStorage", [{
     Account: [
       [[bob.address], { providers: 1, data: { free: "1000000000000" } }],
       [[charlie.address], { providers: 1, data: { free: "1000000000000" } }],
+      [[dave.address], { providers: 1, data: { free: "1000000000000" } }],
     ],
   },
 }]);
@@ -511,6 +535,158 @@ if (report.certified.certifiedVotes !== 1) throw new Error("certified count");
 if (report.certified.uncertifiedVotes !== 0) throw new Error("certified vote leaked into uncertified");
 if (report.certified.secondRefused !== "coaliLedger.NullifierUsed") throw new Error("second vote not refused");
 
+const expiredVoter = keyring.addFromUri("//fork217//expired");
+const expiredCommitment = "0x" + "44".repeat(32);
+const expiredPayload = api.registry
+  .createType("(Bytes, [u8;8], [u8;16], AccountId, [u8;32], u8)", [
+    u8aToHex(stringToU8a("coali/vote/v1")),
+    CHAIN_TAG,
+    certDecision,
+    expiredVoter.address,
+    expiredCommitment,
+    0,
+  ])
+  .toU8a();
+const expired = await apply(
+  api.tx.coaliLedger.recordCertifiedVote(
+    certDecision,
+    expiredVoter.address,
+    expiredCommitment,
+    "Direct",
+    userProofClassic(expiredVoter.sign(expiredPayload)),
+    await voteTicket(expiredVoter, certDecision, new Uint8Array(32).fill(8), Date.now() - 1000),
+  ),
+  bob,
+  "expired certified vote",
+  { allowError: "coaliLedger.BadTicketExpiry" },
+);
+report.expiredTicket = {
+  refused: expired.error,
+  certifiedVotes: (await api.query.coaliLedger.certifiedVoteCount(certDecision)).toNumber(),
+};
+if (report.expiredTicket.refused !== "coaliLedger.BadTicketExpiry") {
+  throw new Error(`expired ticket not refused: ${report.expiredTicket.refused}`);
+}
+if (report.expiredTicket.certifiedVotes !== 1) throw new Error("expired ticket changed the certified count");
+
+const cautionAttester = keyring.addFromUri("//fork217//caution-attester");
+await provider.send("dev_setStorage", [{
+  System: {
+    Account: [
+      [[cautionAttester.address], { providers: 1, data: { free: "1000000000000" } }],
+    ],
+  },
+}]);
+await newBlock();
+await connect();
+await apply(api.tx.identity.registerApp("CautionApp"), dave, "register caution app");
+const cautionAppId = (await api.query.identity.nextAppId()).toNumber() - 1;
+const reservedAfterRegister = await reservedOf(dave);
+if (reservedAfterRegister !== DEPOSIT) {
+  throw new Error(`caution not held after register: reserved ${reservedAfterRegister}`);
+}
+await apply(
+  api.tx.identity.setAppAttester(cautionAppId, cautionAttester.address, consent(cautionAppId, dave, cautionAttester)),
+  dave,
+  "bind caution attester",
+);
+await apply(
+  api.tx.sudo.sudo(api.tx.identity.setAppStatus(cautionAppId, "Approved")),
+  alice,
+  "approve caution app",
+);
+await apply(
+  api.tx.sudo.sudo(api.tx.identity.setAppIdentityAttesterApproved(cautionAppId, true)),
+  alice,
+  "approve caution identity attester",
+);
+const reservedAfterCert = await reservedOf(dave);
+const cautionApp = (await api.query.identity.apps(cautionAppId)).unwrap();
+report.caution = {
+  appId: cautionAppId,
+  reservedAfterRegister: reservedAfterRegister.toString(),
+  reservedAfterCertification: reservedAfterCert.toString(),
+  identityAttesterApproved: cautionApp.identityAttesterApproved.isTrue,
+  status: cautionApp.status.toString(),
+};
+if (reservedAfterCert !== DEPOSIT) {
+  throw new Error(`caution released after certification: reserved ${reservedAfterCert}`);
+}
+if (!report.caution.identityAttesterApproved) throw new Error("caution app not certified");
+
+const kyc8 = keyring.addFromUri("//fork217//kyc8");
+const spamOwners = [];
+const spamAttesters = [];
+for (let i = 0; i < 8; i++) {
+  spamOwners.push(keyring.addFromUri(`//fork217//open-owner-${i}`));
+  spamAttesters.push(keyring.addFromUri(`//fork217//open-attester-${i}`));
+}
+const ninthOwner = keyring.addFromUri("//fork217//open-owner-9");
+const ninthAttester = keyring.addFromUri("//fork217//open-attester-9");
+await provider.send("dev_setStorage", [{
+  System: {
+    Account: [
+      [[kyc8.address], { providers: 1, data: { free: "1000000000000" } }],
+      ...spamOwners.map((k) => [[k.address], { providers: 1, data: { free: "1000000000000" } }]),
+      ...spamAttesters.map((k) => [[k.address], { providers: 1, data: { free: "1000000000000" } }]),
+      [[ninthOwner.address], { providers: 1, data: { free: "1000000000000" } }],
+      [[ninthAttester.address], { providers: 1, data: { free: "1000000000000" } }],
+    ],
+  },
+}]);
+await newBlock();
+await connect();
+const kycExpiresAt = Date.now() + 86_400_000;
+for (let i = 0; i < 8; i++) {
+  await apply(api.tx.identity.registerApp(`Open${i}`), spamOwners[i], `register open ${i}`);
+  const appId = i + 1;
+  await apply(
+    api.tx.identity.setAppAttester(appId, spamAttesters[i].address, consent(appId, spamOwners[i], spamAttesters[i])),
+    spamOwners[i],
+    `bind open ${i}`,
+  );
+  await apply(
+    api.tx.identity.attestKyc(kyc8.address, 1, true, kycExpiresAt),
+    spamAttesters[i],
+    `uncertified ${i}`,
+  );
+}
+await apply(api.tx.identity.registerApp("Open9"), ninthOwner, "register open 9");
+await apply(
+  api.tx.identity.setAppAttester(9, ninthAttester.address, consent(9, ninthOwner, ninthAttester)),
+  ninthOwner,
+  "bind open 9",
+);
+const ninth = await apply(
+  api.tx.identity.attestKyc(kyc8.address, 1, true, kycExpiresAt),
+  ninthAttester,
+  "uncertified 9",
+  { allowError: "identity.TooManyUncertifiedAttestations" },
+);
+if (ninth.error !== "identity.TooManyUncertifiedAttestations") {
+  throw new Error(`ninth uncertified KYC was not refused: ${ninth.error}`);
+}
+await apply(api.tx.identity.attestKyc(kyc8.address, 3, true, kycExpiresAt), alice, "certified KYC");
+const kyc8List = await api.query.identity.kycAttestations(kyc8.address);
+report.kycSlots = {
+  count: kyc8List.length,
+  uncertified: kyc8List.filter((record) => record.certifiedZooz.isFalse).length,
+  lastCertified: kyc8List[kyc8List.length - 1].certifiedZooz.isTrue,
+  ninthRefused: ninth.error,
+};
+if (report.kycSlots.count !== 9) throw new Error(`kyc count ${report.kycSlots.count}`);
+if (report.kycSlots.uncertified !== 8) throw new Error(`uncertified slots ${report.kycSlots.uncertified}`);
+if (!report.kycSlots.lastCertified) throw new Error("certified KYC missing after uncertified fill");
+
+await apply(api.tx.identity.closeApp(cautionAppId), dave, "close caution app");
+const reservedAfterClose = await reservedOf(dave);
+report.caution.reservedAfterClose = reservedAfterClose.toString();
+report.caution.closed = (await api.query.identity.apps(cautionAppId)).isNone;
+if (reservedAfterClose !== 0n) {
+  throw new Error(`caution not refunded on close: reserved ${reservedAfterClose}`);
+}
+if (!report.caution.closed) throw new Error("caution app still present after close");
+
 await apply(api.tx.identity.eraseKyc(), kyc, "eraseKyc");
 report.kycAfterErase = (await api.query.identity.kycAttestations(kyc.address)).toJSON();
 if ((report.kycAfterErase ?? []).length !== 0) throw new Error("KYC not erased");
@@ -555,6 +731,9 @@ console.log(JSON.stringify({
   electorate: report.electorate,
   standinReplays: report.standinReplays,
   certified: report.certified,
+  expiredTicket: report.expiredTicket,
+  caution: report.caution,
+  kycSlots: report.kycSlots,
   kycWritten: report.kycWritten,
   kycAfterErase: report.kycAfterErase,
   final: report.final,
