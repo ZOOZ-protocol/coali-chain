@@ -65,9 +65,46 @@ SDK: `attestKycCall(api, kycAddress, level, over18, expiresAt)`
 - `attestation_id` keeps counting; the next write does not reuse an old id
 - Old votes and trusts stay; they are not linked back to the KYC address
 - Event: `KycErased { kyc_address }`
-- Gateway erasure of the off-chain person code and country is a separate off-chain step
+- Gateway erasure of the off-chain person code and country is a separate off-chain step. The exact signed message is below.
 
 SDK: `eraseKycCall(api)`
+
+## Gateway erasure request
+
+The holder asks the ZOOZ gateway to delete the off-chain person code and country. This message is **not** an extrinsic. The chain never sees it. The on-chain `identity.erase_kyc()` stays a separate call, signed and paid by the same KYC sub-address.
+
+The signer is the KYC sub-address, never the person's real wallet.
+
+Signature domain / context bytes: `zooz/identity/erase/v1`
+
+SCALE payload signed by the KYC sub-address:
+
+```
+(
+  context: Bytes,             // "zooz/identity/erase/v1"
+  chain_tag: [u8; 8],         // "coali-01" on this testnet
+  genesis_hash: Hash,         // block_hash(0) of this chain
+  kyc_address: AccountId,     // must equal the signer
+  nonce: u32,                 // must equal the gateway erase nonce of this kyc_address
+  expires_at: u64             // unix millis
+)
+```
+
+Rules the gateway applies:
+
+- The sr25519 signature must verify for `kyc_address`
+- `kyc_address` must be the signer
+- `chain_tag` and `genesis_hash` must match this chain
+- `expires_at` must be strictly after gateway time, and at most gateway time + 24 hours
+- `nonce` starts at 0 for a KYC address the gateway has never erased
+- After a successful erase, the gateway stores `nonce + 1` for that address
+- A reused nonce, a wrong genesis, or an expired message is refused
+- The gateway then deletes the stored person code and country for that KYC address
+- Old votes and trusts stay on chain, unlinked
+
+`Bytes` encoding is the same as the tickets: compact length plus the raw context bytes. In polkadot.js, pass the context as hex (`0x7a6f6f7a2f6964656e746974792f65726173652f7631` for `zooz/identity/erase/v1`).
+
+The signature is a bare sr25519 signature over the SCALE payload, or `{ Sr25519: "0x…" }` if the wallet returns a `MultiSignature`.
 
 ### `identity.expire_kyc(kyc_address, attestation_id)`
 
