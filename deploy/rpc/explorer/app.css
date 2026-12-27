@@ -88,6 +88,11 @@ td.wrap-ok{white-space:normal;min-width:240px}
 .tag.bad{color:var(--bad);background:var(--badbg);border-color:rgba(220,53,69,.3)}
 .tag.warn{color:var(--warn);background:var(--warnbg);border-color:rgba(219,154,4,.35)}
 .tag.acc{color:var(--acc);background:var(--accbg);border-color:rgba(61,90,254,.3)}
+.v{display:inline-flex;gap:3px;position:relative;cursor:pointer}
+.v span{width:20px;height:20px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:12px}
+.v .ok{background:#e3f4ea;color:#1e6b43}.v .no{background:#f1f3f5;color:#adb5bd}
+.v .tip{display:none;position:absolute;left:0;top:26px;z-index:5;width:270px;background:#fff;border:1px solid #dee2e6;border-radius:8px;padding:10px 12px;font-size:12px;line-height:1.6}
+.v:hover .tip{display:block}
 .name{display:inline-flex;align-items:center;gap:4px}
 .name .nt{font-size:11px;background:var(--bg);border:1px solid var(--line2);border-radius:5px;padding:0 5px;color:var(--muted)}
 .copy{cursor:pointer;color:#adb5bd;margin-left:6px;font-size:13px}.copy:hover{color:var(--link)}

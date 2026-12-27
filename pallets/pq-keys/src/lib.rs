@@ -44,16 +44,25 @@ use sp_runtime::{
 /// Register / rotate payload context.
 pub const REGISTER_CONTEXT: &[u8] = b"coali/pq-register/v1";
 
-/// Extracts the `real` account of a proxy call, if any.
-pub trait CallProxyReal<Call, AccountId> {
-	fn proxy_real(call: &Call) -> Option<AccountId>;
-}
+/// Maximum nesting walked when looking for a proxy inside a batch or wrapper.
+pub const MAX_PROXY_WALK_DEPTH: u32 = 8;
 
-impl<Call, AccountId> CallProxyReal<Call, AccountId> for () {
+/// Extracts the `real` accounts of proxy calls, including when nested.
+pub trait CallProxyReal<Call, AccountId> {
 	fn proxy_real(_call: &Call) -> Option<AccountId> {
 		None
 	}
+	/// Every `real` reached by a proxy in `call`. Empty when there is no proxy.
+	fn proxy_reals(call: &Call) -> alloc::vec::Vec<AccountId> {
+		Self::proxy_real(call).into_iter().collect()
+	}
+	/// True when wrappers nest deeper than [`MAX_PROXY_WALK_DEPTH`].
+	fn proxy_walk_too_deep(_call: &Call) -> bool {
+		false
+	}
 }
+
+impl<Call, AccountId> CallProxyReal<Call, AccountId> for () {}
 
 /// ML-DSA-65 (FIPS 204) public key size.
 pub const ML_DSA_65_PK_LEN: usize = fips204::ml_dsa_65::PK_LEN;
@@ -339,7 +348,10 @@ where
 			return Ok((ValidTransaction::default(), (), origin));
 		};
 
-		if let Some(real) = T::CallProxyReal::proxy_real(call) {
+		if T::CallProxyReal::proxy_walk_too_deep(call) {
+			return Err(InvalidTransaction::BadProof.into());
+		}
+		for real in T::CallProxyReal::proxy_reals(call) {
 			if Pallet::<T>::has_pq_key(&real) ||
 				(AttesterPqRequired::<T>::get() && Pallet::<T>::is_attester(&real))
 			{

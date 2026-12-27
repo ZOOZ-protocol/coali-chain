@@ -207,11 +207,12 @@ fn a_certified_vote_costs_the_same_as_a_normal_vote() {
 			over_18: true,
 			attester: AccountId::from([2; 32]),
 			counts_as_national: false,
+			gateway_id: 0,
 			nonce: 0,
 			expires_at: 1,
 			signature: hybrid_proof(),
 		};
-		let certified = RuntimeCall::CoaliLedger(pallet_coali_ledger::Call::record_certified_vote {
+		let certified_call = RuntimeCall::CoaliLedger(pallet_coali_ledger::Call::record_certified_vote {
 			decision_id: [0; 16],
 			voter: AccountId::from([0; 32]),
 			commitment: [0; 32],
@@ -219,9 +220,26 @@ fn a_certified_vote_costs_the_same_as_a_normal_vote() {
 			voter_signature: hybrid_proof(),
 			ticket,
 		});
-		let normal = quote(vote, pallet_pq_keys::CheckPqSignature::<Runtime>::new());
-		let certified = quote(certified, pallet_pq_keys::CheckPqSignature::<Runtime>::new());
+		let normal = quote(vote.clone(), pallet_pq_keys::CheckPqSignature::<Runtime>::new());
+		let certified = quote(certified_call.clone(), pallet_pq_keys::CheckPqSignature::<Runtime>::new());
 		assert_eq!(certified.fee, normal.fee, "certified {} normal {}", certified.fee, normal.fee);
+
+		let batch_normal = RuntimeCall::Utility(pallet_utility::Call::batch {
+			calls: vec![vote.clone()],
+		});
+		let batch_certified = RuntimeCall::Utility(pallet_utility::Call::batch {
+			calls: vec![certified_call],
+		});
+		let batch_n = quote(batch_normal, pallet_pq_keys::CheckPqSignature::<Runtime>::new());
+		let batch_c = quote(batch_certified, pallet_pq_keys::CheckPqSignature::<Runtime>::new());
+		eprintln!(
+			"vote fee normal ${:.4} certified ${:.4} | batch normal ${:.4} certified ${:.4}",
+			usd(normal.fee),
+			usd(certified.fee),
+			usd(batch_n.fee),
+			usd(batch_c.fee),
+		);
+		assert_eq!(batch_c.fee, batch_n.fee, "batch certified {} batch normal {}", batch_c.fee, batch_n.fee);
 	});
 }
 

@@ -92,6 +92,7 @@ type SingleBlockMigrations = (
 	pallet_coali_ledger::migrations::MigrateV2ToV3<Runtime>,
 	pallet_coali_ledger::migrations::MigrateV3ToV4<Runtime>,
 	pallet_coali_ledger::migrations::MigrateV4ToV5<Runtime>,
+	pallet_coali_ledger::migrations::MigrateV5ToV6<Runtime>,
 );
 
 /// Identity attesters at the 204 upgrade: the ledger attesters (one key for now; to be moved to
@@ -359,7 +360,26 @@ impl pallet_coali_ledger::Config for Runtime {
 	type IsCertifiedTicketIssuer = CertifiedTicketIssuers;
 	type CertifiedTicketPq = RuntimeTicketPq;
 	type MaxTicketTtl = ConstU64<{ 24 * 3_600 * 1_000 }>;
+	type ThreeV = RuntimeThreeV;
 	type WeightInfo = pallet_coali_ledger::weights::Margin<pallet_coali_ledger::weights::SubstrateWeight<Runtime>, 3>;
+}
+
+pub struct RuntimeThreeV;
+impl pallet_coali_ledger::ThreeVLookup<AccountId> for RuntimeThreeV {
+	fn approved_gateway(id: u32) -> Option<(AccountId, u8)> {
+		let gateway = pallet_identity::KycGateways::<Runtime>::get(id)?;
+		if gateway.approved {
+			Some((gateway.key, gateway.anti_duplicate))
+		} else {
+			None
+		}
+	}
+	fn gateway_id_of(key: &AccountId) -> Option<u32> {
+		pallet_identity::Pallet::<Runtime>::approved_gateway_of(key)
+	}
+	fn person_sign_version(app: &AccountId) -> Option<alloc::vec::Vec<u8>> {
+		pallet_identity::Pallet::<Runtime>::person_sign_cert(app).map(|c| c.version.into_inner())
+	}
 }
 
 pub struct RuntimeTicketPq;
@@ -378,6 +398,9 @@ pub struct CertifiedTicketIssuers;
 impl frame_support::traits::Contains<AccountId> for CertifiedTicketIssuers {
 	fn contains(who: &AccountId) -> bool {
 		if IdentityAttesterSet::contains(who) {
+			return true;
+		}
+		if pallet_identity::Pallet::<Runtime>::approved_gateway_of(who).is_some() {
 			return true;
 		}
 		let Some(app_id) = pallet_identity::AppOfAttester::<Runtime>::get(who) else {
@@ -419,6 +442,8 @@ parameter_types! {
 	pub const IdentityAppDeposit: Balance = 100 * UNIT;
 	/// Ten years, in unix milliseconds.
 	pub const IdentityMaxKycDuration: u64 = 10 * 365 * 24 * 60 * 60 * 1_000;
+	pub const IdentityMaxGatewayNameLen: u32 = 64;
+	pub const IdentityMaxAppVersionLen: u32 = 32;
 }
 
 impl pallet_identity::Config for Runtime {
@@ -435,6 +460,8 @@ impl pallet_identity::Config for Runtime {
 	type Currency = Balances;
 	type RuntimeHoldReason = RuntimeHoldReason;
 	type AppDeposit = IdentityAppDeposit;
+	type MaxGatewayNameLen = IdentityMaxGatewayNameLen;
+	type MaxAppVersionLen = IdentityMaxAppVersionLen;
 }
 
 impl pallet_pq_keys::Config for Runtime {
@@ -448,15 +475,77 @@ impl pallet_pq_keys::Config for Runtime {
 }
 
 pub struct RuntimeProxyReal;
+
+fn watchdog_stall(call: &RuntimeCall) -> bool {
+	matches!(
+		call,
+		RuntimeCall::Sudo(pallet_sudo::Call::sudo { call })
+			if matches!(**call, RuntimeCall::Grandpa(pallet_grandpa::Call::note_stalled { .. }))
+	)
+}
+
+fn walk_proxy_reals(
+	call: &RuntimeCall,
+	depth: u32,
+	out: &mut alloc::vec::Vec<AccountId>,
+	too_deep: &mut bool,
+) {
+	if depth > pallet_pq_keys::MAX_PROXY_WALK_DEPTH {
+		*too_deep = true;
+		return;
+	}
+	match call {
+		RuntimeCall::Proxy(pallet_proxy::Call::proxy { real, call, .. })
+		| RuntimeCall::Proxy(pallet_proxy::Call::proxy_announced { real, call, .. }) => {
+			if !watchdog_stall(call) {
+				if let Ok(who) = <Runtime as frame_system::Config>::Lookup::lookup(real.clone()) {
+					out.push(who);
+				}
+			}
+			walk_proxy_reals(call, depth.saturating_add(1), out, too_deep);
+		},
+		RuntimeCall::Utility(pallet_utility::Call::batch { calls })
+		| RuntimeCall::Utility(pallet_utility::Call::batch_all { calls })
+		| RuntimeCall::Utility(pallet_utility::Call::force_batch { calls }) => {
+			for inner in calls {
+				walk_proxy_reals(inner, depth.saturating_add(1), out, too_deep);
+			}
+		},
+		RuntimeCall::Utility(pallet_utility::Call::as_derivative { call, .. })
+		| RuntimeCall::Utility(pallet_utility::Call::dispatch_as { call, .. })
+		| RuntimeCall::Utility(pallet_utility::Call::dispatch_as_fallible { call, .. })
+		| RuntimeCall::Utility(pallet_utility::Call::with_weight { call, .. }) => {
+			walk_proxy_reals(call, depth.saturating_add(1), out, too_deep);
+		},
+		RuntimeCall::Utility(pallet_utility::Call::if_else { main, fallback }) => {
+			walk_proxy_reals(main, depth.saturating_add(1), out, too_deep);
+			walk_proxy_reals(fallback, depth.saturating_add(1), out, too_deep);
+		},
+		RuntimeCall::Multisig(pallet_multisig::Call::as_multi { call, .. })
+		| RuntimeCall::Multisig(pallet_multisig::Call::as_multi_threshold_1 { call, .. }) => {
+			walk_proxy_reals(call, depth.saturating_add(1), out, too_deep);
+		},
+		RuntimeCall::Sudo(pallet_sudo::Call::sudo { call })
+		| RuntimeCall::Sudo(pallet_sudo::Call::sudo_unchecked_weight { call, .. })
+		| RuntimeCall::Sudo(pallet_sudo::Call::sudo_as { call, .. }) => {
+			walk_proxy_reals(call, depth.saturating_add(1), out, too_deep);
+		},
+		_ => {},
+	}
+}
+
 impl pallet_pq_keys::CallProxyReal<RuntimeCall, AccountId> for RuntimeProxyReal {
-	fn proxy_real(call: &RuntimeCall) -> Option<AccountId> {
-		match call {
-			RuntimeCall::Proxy(pallet_proxy::Call::proxy { real, .. })
-			| RuntimeCall::Proxy(pallet_proxy::Call::proxy_announced { real, .. }) => {
-				<Runtime as frame_system::Config>::Lookup::lookup(real.clone()).ok()
-			},
-			_ => None,
-		}
+	fn proxy_reals(call: &RuntimeCall) -> alloc::vec::Vec<AccountId> {
+		let mut out = alloc::vec::Vec::new();
+		let mut too_deep = false;
+		walk_proxy_reals(call, 0, &mut out, &mut too_deep);
+		out
+	}
+	fn proxy_walk_too_deep(call: &RuntimeCall) -> bool {
+		let mut out = alloc::vec::Vec::new();
+		let mut too_deep = false;
+		walk_proxy_reals(call, 0, &mut out, &mut too_deep);
+		too_deep
 	}
 }
 

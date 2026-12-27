@@ -55,11 +55,26 @@ function decodeAttestation(raw: any): ChainKycAttestation {
     attestedAt: asNumber(raw.attestedAt ?? raw.attested_at),
     expiresAt: asNumber(raw.expiresAt ?? raw.expires_at),
     certifiedZooz: Boolean(raw.certifiedZooz?.isTrue ?? raw.certifiedZooz ?? raw.certified_zooz),
-    appId: raw.appId?.isSome ? Number(raw.appId.unwrap().toString()) : (raw.appId ?? raw.app_id ?? null),
+    appId: optionAppId(raw.appId ?? raw.app_id),
   };
 }
 
-async function liveCertified(api: ApiPromise, attester: string, appId: number | null): Promise<boolean> {
+function optionAppId(value: any): number | null {
+  if (value == null) return null;
+  if (typeof value === "object" && "isSome" in value) {
+    return value.isSome ? Number(value.unwrap().toString()) : null;
+  }
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+async function liveCertified(
+  api: ApiPromise,
+  attester: string,
+  appId: number | null,
+  snapshot: boolean,
+): Promise<boolean> {
+  if (!snapshot) return false;
   const pot = (api.query as any).proofOfTrust;
   if (pot?.identityAttesters) {
     const gateway = await pot.identityAttesters(attester);
@@ -67,7 +82,7 @@ async function liveCertified(api: ApiPromise, attester: string, appId: number | 
   }
   if (appId == null) return false;
   const app = await getApp(api, appId);
-  return !!app && app.status === "Approved" && app.identityAttesterApproved;
+  return !!app && app.status === "Approved" && app.identityAttesterApproved && app.attester === attester;
 }
 
 /** All KYC attestations on one sub-address. Empty list if none. */
@@ -80,7 +95,10 @@ export async function getKycAttestations(
   const decoded = (list as unknown[]).map(decodeAttestation);
   const live = [];
   for (const row of decoded) {
-    live.push({ ...row, certifiedZooz: await liveCertified(api, row.attester, row.appId) });
+    live.push({
+      ...row,
+      certifiedZooz: await liveCertified(api, row.attester, row.appId, row.certifiedZooz),
+    });
   }
   return live;
 }
@@ -139,11 +157,32 @@ export function setAppAttesterCall(
   api: ApiPromise,
   appId: number,
   attester: string,
+  expiresAt: number,
   attesterSignature: string,
 ) {
-  return (api.tx as any).identity.setAppAttester(appId, attester, attesterSignature);
+  return (api.tx as any).identity.setAppAttester(appId, attester, expiresAt, attesterSignature);
 }
 
 export function closeAppCall(api: ApiPromise, appId: number) {
   return (api.tx as any).identity.closeApp(appId);
+}
+
+/** Totals stay split by gateway. Never add two gateways into one duplicate-free number. */
+export function gatewayVoteTotals(
+  rows: { gatewayId: number; name: string | null; votes: number; threeV: number }[],
+) {
+  return {
+    byGateway: rows,
+    duplicatesPossibleBetweenGateways: rows.length > 1,
+  };
+}
+
+export function recordVoteByAppCall(
+  api: ApiPromise,
+  decisionId: string,
+  voter: string,
+  commitment: string,
+  kind: string,
+) {
+  return (api.tx as any).coaliLedger.recordVoteByApp(decisionId, voter, commitment, kind);
 }

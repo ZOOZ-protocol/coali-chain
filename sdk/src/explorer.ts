@@ -111,6 +111,10 @@ export interface Decision {
   registeredAt: number;
   closed: boolean;
   votes: number;
+  threeVVotes?: number;
+  byGateway?: { gatewayId: number; name: string | null; votes: number; threeV: number }[];
+  duplicatesPossibleBetweenGateways?: boolean;
+  requirements?: { minKycLevel: number | null; requireThreeV: boolean };
   /** Clear text, accepted by the chain only if it hashes to `contentHash`; null if not published. */
   content: DecisionContent | null;
   /** Result snapshots, oldest first; clear totals are accepted only if they hash to `totalsHash`. */
@@ -145,6 +149,8 @@ export interface Account {
   validator: boolean;
   /** Approved app allowed to publish votes and trusts. */
   attester: boolean;
+  /** ZOOZ person-sign certification of this app version, if any. */
+  personSignCert?: { version: string; versionDate: number; verifiedAt: number } | null;
   produced: number;
   total: number;
   history: unknown[];

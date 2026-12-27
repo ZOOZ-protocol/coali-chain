@@ -1,4 +1,4 @@
-use crate::{mock::*, AppStatus, Error, KybStatus, KycAttestations, NextAttestationId};
+use crate::{mock::*, AppStatus, Error, KybStatus, KycAttestations, KycGateways, NextAttestationId};
 use frame_support::{assert_noop, assert_ok, traits::Currency, BoundedVec};
 use sp_core::Pair;
 use sp_runtime::MultiSignature;
@@ -292,8 +292,12 @@ fn suspended_app_keeps_the_registration_deposit() {
 		assert_ok!(Identity::register_app(RuntimeOrigin::signed(app_owner()), company("Abuse")));
 		assert_ok!(Identity::set_app_status(RuntimeOrigin::root(), 0, AppStatus::Suspended));
 		assert_eq!(Balances::free_balance(&app_owner()), before - 100 * UNIT);
-		assert_ok!(Identity::close_app(RuntimeOrigin::signed(app_owner()), 0));
+		assert_noop!(
+			Identity::close_app(RuntimeOrigin::signed(app_owner()), 0),
+			Error::<Test>::AppSuspended
+		);
 		assert_eq!(Balances::free_balance(&app_owner()), before - 100 * UNIT);
+		assert!(crate::Apps::<Test>::get(0).is_some());
 	});
 }
 
@@ -305,8 +309,12 @@ fn suspended_certified_app_keeps_the_registration_deposit() {
 		assert_ok!(Identity::set_app_status(RuntimeOrigin::root(), 0, AppStatus::Approved));
 		assert_ok!(Identity::set_app_identity_attester_approved(RuntimeOrigin::root(), 0, true));
 		assert_ok!(Identity::set_app_status(RuntimeOrigin::root(), 0, AppStatus::Suspended));
-		assert_ok!(Identity::close_app(RuntimeOrigin::signed(app_owner()), 0));
+		assert_noop!(
+			Identity::close_app(RuntimeOrigin::signed(app_owner()), 0),
+			Error::<Test>::AppSuspended
+		);
 		assert_eq!(Balances::free_balance(&app_owner()), before - 100 * UNIT);
+		assert!(crate::Apps::<Test>::get(0).is_some());
 	});
 }
 
@@ -432,6 +440,7 @@ fn set_app_attester_needs_the_attester_signature() {
 				RuntimeOrigin::signed(app_owner()),
 				0,
 				app_attester(),
+				consent_expiry(),
 				MultiSignature::Sr25519(stranger_pair().sign(b"nope")),
 			),
 			Error::<Test>::BadAttesterSignature
@@ -449,6 +458,7 @@ fn foundation_attester_cannot_be_bound_to_an_app() {
 				RuntimeOrigin::signed(app_owner()),
 				0,
 				gateway(),
+				consent_expiry(),
 				consent(0, &app_owner(), &gateway_pair()),
 			),
 			Error::<Test>::FoundationAttester
@@ -469,6 +479,7 @@ fn admin_can_release_a_taken_attester() {
 				RuntimeOrigin::signed(owner_b.clone()),
 				1,
 				app_attester(),
+				consent_expiry(),
 				consent(1, &owner_b, &app_attester_pair()),
 			),
 			Error::<Test>::AttesterTaken
@@ -557,5 +568,262 @@ fn foundation_purges_suspended_kyc() {
 		let list = KycAttestations::<Test>::get(kyc_a());
 		assert_eq!(list.len(), 1);
 		assert_eq!(list[0].attester, gateway());
+	});
+}
+
+fn approve_app(app_id: u32) {
+	assert_ok!(Identity::set_app_status(RuntimeOrigin::root(), app_id, AppStatus::Approved));
+	assert_ok!(Identity::set_app_identity_attester_approved(RuntimeOrigin::root(), app_id, true));
+}
+
+#[test]
+fn attack_reapproval_does_not_certify_kyc_written_while_open() {
+	new_test_ext().execute_with(|| {
+		assert_ok!(Identity::register_app(RuntimeOrigin::signed(app_owner()), company("App")));
+		bind_attester(app_owner(), 0, &app_attester_pair());
+		assert_ok!(Identity::attest_kyc(
+			RuntimeOrigin::signed(app_attester()),
+			kyc_a(),
+			2,
+			true,
+			EXPIRY
+		));
+		assert!(!KycAttestations::<Test>::get(kyc_a())[0].certified_zooz);
+		approve_app(0);
+		let live = Identity::active_attestations(&kyc_a());
+		assert_eq!(live.len(), 1);
+		assert!(!live[0].certified_zooz);
+	});
+}
+
+#[test]
+fn attack_reapproval_does_not_certify_kyc_of_a_replaced_key() {
+	new_test_ext().execute_with(|| {
+		assert_ok!(Identity::register_app(RuntimeOrigin::signed(app_owner()), company("App")));
+		bind_attester(app_owner(), 0, &app_attester_pair());
+		approve_app(0);
+		assert_ok!(Identity::attest_kyc(
+			RuntimeOrigin::signed(app_attester()),
+			kyc_a(),
+			3,
+			true,
+			EXPIRY
+		));
+		assert!(Identity::active_attestations(&kyc_a())[0].certified_zooz);
+		let replacement = pair("Replacement");
+		bind_attester(app_owner(), 0, &replacement);
+		assert!(!Identity::active_attestations(&kyc_a())[0].certified_zooz);
+		approve_app(0);
+		assert!(!Identity::active_attestations(&kyc_a())[0].certified_zooz);
+		assert_ok!(Identity::revoke_kyc(
+			RuntimeOrigin::signed(account(&replacement)),
+			kyc_a(),
+			0
+		));
+		assert!(KycAttestations::<Test>::get(kyc_a()).is_empty());
+	});
+}
+
+#[test]
+fn attack_suspended_app_reads_uncertified_even_if_snapshot_was_true() {
+	new_test_ext().execute_with(|| {
+		assert_ok!(Identity::register_app(RuntimeOrigin::signed(app_owner()), company("App")));
+		bind_attester(app_owner(), 0, &app_attester_pair());
+		approve_app(0);
+		assert_ok!(Identity::attest_kyc(
+			RuntimeOrigin::signed(app_attester()),
+			kyc_a(),
+			3,
+			true,
+			EXPIRY
+		));
+		assert_ok!(Identity::set_app_status(RuntimeOrigin::root(), 0, AppStatus::Suspended));
+		assert!(!Identity::active_attestations(&kyc_a())[0].certified_zooz);
+	});
+}
+
+#[test]
+fn attack_closed_app_kyc_frees_slots_and_can_be_purged() {
+	new_test_ext().execute_with(|| {
+		assert_ok!(Identity::register_app(RuntimeOrigin::signed(app_owner()), company("App")));
+		bind_attester(app_owner(), 0, &app_attester_pair());
+		assert_ok!(Identity::attest_kyc(
+			RuntimeOrigin::signed(app_attester()),
+			kyc_a(),
+			1,
+			true,
+			EXPIRY
+		));
+		assert_ok!(Identity::close_app(RuntimeOrigin::signed(app_owner()), 0));
+		assert_eq!(KycAttestations::<Test>::get(kyc_a()).len(), 1);
+		assert!(!Identity::active_attestations(&kyc_a())[0].certified_zooz);
+		assert_ok!(Identity::purge_suspended_kyc(RuntimeOrigin::root(), kyc_a()));
+		assert!(KycAttestations::<Test>::get(kyc_a()).is_empty());
+		assert_ok!(Identity::attest_kyc(RuntimeOrigin::signed(gateway()), kyc_a(), 3, true, EXPIRY));
+		let list = KycAttestations::<Test>::get(kyc_a());
+		assert_eq!(list.len(), 1);
+		assert_eq!(list[0].attester, gateway());
+	});
+}
+
+#[test]
+fn attack_one_caution_cannot_fill_eight_uncertified_slots() {
+	new_test_ext().execute_with(|| {
+		let before = Balances::free_balance(&app_owner());
+		for i in 0..8 {
+			assert_ok!(Identity::register_app(RuntimeOrigin::signed(app_owner()), company("Reuse")));
+			bind_attester(app_owner(), i, &app_attester_pair());
+			assert_ok!(Identity::attest_kyc(
+				RuntimeOrigin::signed(app_attester()),
+				kyc_a(),
+				1,
+				true,
+				EXPIRY
+			));
+			assert_ok!(Identity::close_app(RuntimeOrigin::signed(app_owner()), i));
+			assert_eq!(Balances::free_balance(&app_owner()), before);
+		}
+		assert_ok!(Identity::register_app(RuntimeOrigin::signed(app_owner()), company("Last")));
+		bind_attester(app_owner(), 8, &app_attester_pair());
+		assert_ok!(Identity::attest_kyc(
+			RuntimeOrigin::signed(app_attester()),
+			kyc_a(),
+			1,
+			true,
+			EXPIRY
+		));
+		assert_eq!(Identity::active_attestations(&kyc_a()).len(), 1);
+		let owner = account(&pair("Honest"));
+		let attester = pair("HonestAttester");
+		let _ = Balances::make_free_balance_be(&owner, 1_000 * UNIT);
+		assert_ok!(Identity::register_app(RuntimeOrigin::signed(owner.clone()), company("Honest")));
+		bind_attester(owner, 9, &attester);
+		assert_ok!(Identity::attest_kyc(
+			RuntimeOrigin::signed(account(&attester)),
+			kyc_a(),
+			1,
+			true,
+			EXPIRY
+		));
+	});
+}
+
+#[test]
+fn attack_foundation_gateway_can_still_write_certified_kyc() {
+	new_test_ext().execute_with(|| {
+		for i in 0..8 {
+			let owner = account(&pair(&format!("FillOwner{i}")));
+			let attester = pair(&format!("FillAttester{i}"));
+			let _ = Balances::make_free_balance_be(&owner, 1_000 * UNIT);
+			assert_ok!(Identity::register_app(RuntimeOrigin::signed(owner.clone()), company("Fill")));
+			bind_attester(owner, i, &attester);
+			assert_ok!(Identity::attest_kyc(
+				RuntimeOrigin::signed(account(&attester)),
+				kyc_a(),
+				1,
+				true,
+				EXPIRY
+			));
+		}
+		assert_ok!(Identity::attest_kyc(RuntimeOrigin::signed(gateway()), kyc_a(), 3, true, EXPIRY));
+		assert!(Identity::active_attestations(&kyc_a())
+			.iter()
+			.any(|record| record.attester == gateway() && record.certified_zooz));
+	});
+}
+
+#[test]
+fn attack_released_consent_cannot_be_reused() {
+	new_test_ext().execute_with(|| {
+		assert_ok!(Identity::register_app(RuntimeOrigin::signed(app_owner()), company("App")));
+		let expires_at = consent_expiry();
+		let signature = consent_until(0, &app_owner(), &app_attester_pair(), expires_at);
+		assert_ok!(Identity::set_app_attester(
+			RuntimeOrigin::signed(app_owner()),
+			0,
+			app_attester(),
+			expires_at,
+			signature.clone()
+		));
+		assert_ok!(Identity::release_app_attester(RuntimeOrigin::root(), app_attester()));
+		assert_noop!(
+			Identity::set_app_attester(
+				RuntimeOrigin::signed(app_owner()),
+				0,
+				app_attester(),
+				expires_at,
+				signature
+			),
+			Error::<Test>::BadAttesterSignature
+		);
+	});
+}
+
+#[test]
+fn attack_expired_consent_is_refused() {
+	new_test_ext().execute_with(|| {
+		assert_ok!(Identity::register_app(RuntimeOrigin::signed(app_owner()), company("App")));
+		let expires_at = START + 1_000;
+		let signature = consent_until(0, &app_owner(), &app_attester_pair(), expires_at);
+		set_now(START + 2_000);
+		assert_noop!(
+			Identity::set_app_attester(
+				RuntimeOrigin::signed(app_owner()),
+				0,
+				app_attester(),
+				expires_at,
+				signature
+			),
+			Error::<Test>::ConsentExpired
+		);
+	});
+}
+
+#[test]
+fn attack_rotated_gateway_key_can_revoke_old_foundation_kyc() {
+	new_test_ext().execute_with(|| {
+		assert_ok!(Identity::attest_kyc(RuntimeOrigin::signed(gateway()), kyc_a(), 3, true, EXPIRY));
+		assert!(Identity::active_attestations(&kyc_a())[0].certified_zooz);
+		let next = pair("Gateway2");
+		let _ = Balances::make_free_balance_be(&account(&next), 1_000 * UNIT);
+		rotate_gateway(account(&next));
+		assert!(!Identity::active_attestations(&kyc_a())[0].certified_zooz);
+		assert_noop!(
+			Identity::revoke_kyc(RuntimeOrigin::signed(gateway()), kyc_a(), 0),
+			Error::<Test>::NotAttester
+		);
+		assert_ok!(Identity::revoke_kyc(RuntimeOrigin::signed(account(&next)), kyc_a(), 0));
+		assert!(KycAttestations::<Test>::get(kyc_a()).is_empty());
+	});
+}
+
+#[test]
+fn attack_gateway_id_zero_is_refused_and_name_is_stored() {
+	new_test_ext().execute_with(|| {
+		assert_noop!(
+			Identity::approve_kyc_gateway(
+				RuntimeOrigin::root(),
+				0,
+				stranger(),
+				b"ZOOZ".to_vec().try_into().unwrap(),
+				1
+			),
+			Error::<Test>::BadGatewayId
+		);
+		assert_ok!(Identity::approve_kyc_gateway(
+			RuntimeOrigin::root(),
+			1,
+			stranger(),
+			b"Gov X".to_vec().try_into().unwrap(),
+			2
+		));
+		let g = KycGateways::<Test>::get(1).unwrap();
+		assert_eq!(g.name.to_vec(), b"Gov X");
+		assert_eq!(g.anti_duplicate, 2);
+		assert!(g.approved);
+		assert_ok!(Identity::attest_kyc(RuntimeOrigin::signed(stranger()), kyc_a(), 2, true, EXPIRY));
+		assert!(Identity::active_attestations(&kyc_a())[0].certified_zooz);
+		assert_ok!(Identity::withdraw_kyc_gateway(RuntimeOrigin::root(), 1));
+		assert!(!Identity::active_attestations(&kyc_a())[0].certified_zooz);
 	});
 }

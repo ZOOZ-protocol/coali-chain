@@ -189,6 +189,97 @@ mod benchmarks {
 		assert_eq!(TrustReceived::<T>::get(&trusted), 1);
 	}
 
+	fn hybrid_ticket_proof<T: Config>(
+		public: &sr25519::Public,
+		payload_classic: &[u8],
+		hybrid_payload: impl Fn(&[u8; ML_DSA_65_PK_LEN]) -> alloc::vec::Vec<u8>,
+	) -> UserProof<T::Signature>
+	where
+		T::Signature: From<sr25519::Signature>,
+	{
+		use fips204::traits::{KeyGen, SerDes, Signer as MlDsaSigner};
+		let mut rng = BenchRng::new([11u8; 32]);
+		let (pk, sk) = fips204::ml_dsa_65::KG::try_keygen_with_rng(&mut rng).expect("ml-dsa keygen");
+		let mldsa_pk = pk.into_bytes();
+		let payload = hybrid_payload(&mldsa_pk);
+		let mldsa_sig = sk.try_sign_with_rng(&mut rng, &payload, &[]).expect("ml-dsa sign");
+		let _ = payload_classic;
+		mldsa_hybrid::<T>(public, &payload, mldsa_pk, mldsa_sig)
+	}
+
+	#[benchmark]
+	fn record_certified_vote() {
+		let who = attester::<T>();
+		register::<T>(&who, [1; 16]);
+		let (public, voter) = key::<T>();
+		let commitment = [7u8; 32];
+		let voter_signature = hybrid_vote_proof::<T>(&public, &voter, &commitment);
+		let (issuer_public, issuer) = key::<T>();
+		let mut ticket = CertifiedVoteTicket {
+			nullifier: [9u8; 32],
+			level: 3,
+			over_18: true,
+			attester: issuer.clone(),
+			counts_as_national: false,
+			gateway_id: 0,
+			nonce: 0,
+			expires_at: Pallet::<T>::now().saturating_add(3_600_000),
+			signature: UserProof::Classic(sign::<T>(&issuer_public, b"x")),
+		};
+		ticket.signature = hybrid_ticket_proof::<T>(
+			&issuer_public,
+			&[],
+			|pk| Pallet::<T>::certified_vote_ticket_payload_hybrid(&[1; 16], &voter, &ticket, pk),
+		);
+		#[extrinsic_call]
+		_(
+			RawOrigin::Signed(who),
+			[1; 16],
+			voter.clone(),
+			commitment,
+			VoteKind::Direct,
+			voter_signature,
+			ticket,
+		);
+		assert!(Votes::<T>::contains_key([1; 16], &voter));
+	}
+
+	#[benchmark]
+	fn record_certified_trust() {
+		let who = attester::<T>();
+		let (public, truster) = key::<T>();
+		let trusted: T::AccountId = account("trusted", 0, 0);
+		let truster_signature = hybrid_trust_proof::<T>(&public, &truster, &trusted);
+		let (issuer_public, issuer) = key::<T>();
+		let mut ticket = CertifiedTrustTicket {
+			nullifier: [8u8; 32],
+			level: 3,
+			over_18: true,
+			attester: issuer.clone(),
+			gateway_id: 0,
+			nonce: 0,
+			expires_at: Pallet::<T>::now().saturating_add(3_600_000),
+			signature: UserProof::Classic(sign::<T>(&issuer_public, b"x")),
+		};
+		ticket.signature = hybrid_ticket_proof::<T>(
+			&issuer_public,
+			&[],
+			|pk| Pallet::<T>::certified_trust_ticket_payload_hybrid(&truster, &trusted, 1, &ticket, pk),
+		);
+		#[extrinsic_call]
+		_(
+			RawOrigin::Signed(who),
+			truster.clone(),
+			trusted.clone(),
+			1,
+			TrustAction::Give,
+			0,
+			truster_signature,
+			Some(ticket),
+		);
+		assert_eq!(TrustReceived::<T>::get(&trusted), 1);
+	}
+
 	#[benchmark]
 	fn publish_snapshot(l: Linear<10, { MaxTotalsLen::get() }>) {
 		let who = attester::<T>();

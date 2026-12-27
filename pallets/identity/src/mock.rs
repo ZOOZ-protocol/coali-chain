@@ -59,6 +59,8 @@ parameter_types! {
 	pub const AppDeposit: u128 = 100 * UNIT;
 	pub const ChainTag: [u8; 8] = *b"id-test1";
 	pub const MaxKycDuration: u64 = TEN_YEARS_MS;
+	pub const MaxGatewayNameLen: u32 = 64;
+	pub const MaxAppVersionLen: u32 = 32;
 	pub static Now: u64 = 1_800_000_000_000;
 }
 
@@ -125,11 +127,19 @@ pub fn kyc_b() -> AccountId32 {
 	account(&kyc_b_pair())
 }
 
+parameter_types! {
+	pub static CurrentGateway: AccountId32 = gateway();
+}
+
 pub struct GatewayAttesters;
 impl Contains<AccountId32> for GatewayAttesters {
 	fn contains(who: &AccountId32) -> bool {
-		*who == gateway()
+		*who == CurrentGateway::get()
 	}
+}
+
+pub fn rotate_gateway(who: AccountId32) {
+	CurrentGateway::set(who);
 }
 
 impl pallet_identity::Config for Test {
@@ -146,10 +156,30 @@ impl pallet_identity::Config for Test {
 	type Currency = Balances;
 	type RuntimeHoldReason = RuntimeHoldReason;
 	type AppDeposit = AppDeposit;
+	type MaxGatewayNameLen = MaxGatewayNameLen;
+	type MaxAppVersionLen = MaxAppVersionLen;
+}
+
+pub fn consent_expiry() -> u64 {
+	Now::get().saturating_add(3_600_000)
 }
 
 pub fn consent(app_id: u32, owner: &AccountId32, attester: &sr25519::Pair) -> MultiSignature {
-	let payload = pallet_identity::Pallet::<Test>::attester_consent_payload(app_id, owner);
+	consent_until(app_id, owner, attester, consent_expiry())
+}
+
+pub fn consent_until(
+	app_id: u32,
+	owner: &AccountId32,
+	attester: &sr25519::Pair,
+	expires_at: u64,
+) -> MultiSignature {
+	let payload = pallet_identity::Pallet::<Test>::attester_consent_payload(
+		app_id,
+		owner,
+		&account(attester),
+		expires_at,
+	);
 	MultiSignature::Sr25519(attester.sign(&payload))
 }
 
@@ -158,6 +188,7 @@ pub fn bind_attester(owner: AccountId32, app_id: u32, attester: &sr25519::Pair) 
 		RuntimeOrigin::signed(owner.clone()),
 		app_id,
 		account(attester),
+		consent_expiry(),
 		consent(app_id, &owner, attester),
 	));
 }
@@ -181,6 +212,7 @@ pub fn new_test_ext() -> sp_io::TestExternalities {
 	ext.execute_with(|| {
 		System::set_block_number(1);
 		set_now(START);
+		CurrentGateway::set(gateway());
 	});
 	ext
 }

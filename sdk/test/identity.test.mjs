@@ -7,6 +7,8 @@ import {
   expireKycCall,
   revokeKycCall,
   setAppAttesterCall,
+  gatewayVoteTotals,
+  recordVoteByAppCall,
 } from "../dist/identity.js";
 
 function mockApi() {
@@ -59,8 +61,42 @@ test("erase KYC is the holder call with no country and no person code", () => {
 
 test("setAppAttester carries the attester consent signature", () => {
   const { api, calls } = mockApi();
-  setAppAttesterCall(api, 2, "5Attester", "0xsig");
+  setAppAttesterCall(api, 2, "5Attester", 1_800_003_600_000, "0xsig");
   assert.deepEqual(calls, [
-    { method: "setAppAttester", args: [2, "5Attester", "0xsig"] },
+    { method: "setAppAttester", args: [2, "5Attester", 1_800_003_600_000, "0xsig"] },
+  ]);
+});
+
+test("gateway totals stay split and never add two gateways", () => {
+  const out = gatewayVoteTotals([
+    { gatewayId: 1, name: "A", votes: 300_000, threeV: 10 },
+    { gatewayId: 2, name: "B", votes: 200_000, threeV: 4 },
+  ]);
+  assert.deepEqual(out.byGateway.map((g) => g.votes), [300_000, 200_000]);
+  assert.equal(out.duplicatesPossibleBetweenGateways, true);
+  assert.equal("votes" in out, false);
+  assert.equal("total" in out, false);
+});
+
+test("recordVoteByApp is the unsigned app call", () => {
+  const calls = [];
+  const api = {
+    tx: {
+      coaliLedger: new Proxy(
+        {},
+        {
+          get(_t, method) {
+            return (...args) => {
+              calls.push({ method: String(method), args });
+              return { method: String(method), args };
+            };
+          },
+        },
+      ),
+    },
+  };
+  recordVoteByAppCall(api, "0xabc", "5Voter", "0xcommit", "Direct");
+  assert.deepEqual(calls, [
+    { method: "recordVoteByApp", args: ["0xabc", "5Voter", "0xcommit", "Direct"] },
   ]);
 });

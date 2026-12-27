@@ -5,7 +5,7 @@ use crate::{
 	VoteKind, VoteLog, Votes, MERKLE_VERSION, Categories, CategoryByKey, CategoryInfo, CategoryKind, CategoryUse,
 	Country,
 	TrustEdgeApp, TrustReceivedFor, TrustReceivedIn, CATALOG_POSITIONS, DEFAULT_CATEGORIES,
-	ML_DSA_65_PK_LEN, CertifiedVoteCount, CertifiedVoteTicket, CertifiedVotes, UncertifiedVoteCount,
+	ML_DSA_65_PK_LEN, CertifiedVoteTicket, CertifiedVotes, ThreeVVoteCount, UncertifiedVoteCount,
 	CertifiedCategoryUse, UncertifiedCategoryUse, CertifiedTrustTicket, VoteNullifiers,
 };
 use frame_support::{assert_noop, assert_ok, traits::Get, BoundedVec};
@@ -175,7 +175,7 @@ fn decision_registers_once_with_content_and_rules() {
 		assert_eq!(d.category, 21);
 		assert_eq!(d.content_hash, sp_io::hashing::blake2_256(CONTENT));
 		assert_eq!(DecisionContent::<Test>::get(D1).unwrap().to_vec(), CONTENT.to_vec());
-		assert_eq!(DecisionRulesOf::<Test>::get(D1), Some(DecisionRules { ends_at: Some(ENDS), max_voters: 42 }));
+		assert_eq!(DecisionRulesOf::<Test>::get(D1), Some(DecisionRules { ends_at: Some(ENDS), max_voters: 42, min_kyc_level: None, require_three_v: false }));
 		assert_eq!(VoteLog::<Test>::get(D1), Some([0; 32]));
 		System::assert_has_event(Event::DecisionRulesSet { decision_id: D1, ends_at: Some(ENDS), max_voters: 42 }.into());
 		assert_noop!(
@@ -1172,6 +1172,7 @@ fn signed_vote_ticket(
 		over_18: true,
 		attester: ticket_issuer(),
 		counts_as_national,
+		gateway_id: 1,
 		nonce: crate::CertifiedVoteTicketNonces::<Test>::get(voter),
 		expires_at: START + 3_600_000,
 		signature: UserProof::Classic(MultiSignature::Sr25519(issuer.sign(&[0u8; 1]))),
@@ -1195,6 +1196,7 @@ fn signed_trust_ticket(
 		level,
 		over_18: true,
 		attester: ticket_issuer(),
+		gateway_id: 1,
 		nonce,
 		expires_at: START + 3_600_000,
 		signature: UserProof::Classic(MultiSignature::Sr25519(issuer.sign(&[0u8; 1]))),
@@ -1210,8 +1212,7 @@ fn uncertified_vote_enters_only_the_uncertified_count() {
 		register(D1);
 		assert_ok!(vote("uncert1", D1, [7; 32]));
 		assert_eq!(VoteCount::<Test>::get(D1), 1);
-		assert_eq!(UncertifiedVoteCount::<Test>::get(D1), 1);
-		assert_eq!(CertifiedVoteCount::<Test>::get(D1), 0);
+		assert_eq!(ThreeVVoteCount::<Test>::get(D1), 0);
 	});
 }
 
@@ -1277,8 +1278,7 @@ fn certified_vote_counts_only_as_certified_and_refuses_the_same_nullifier() {
 			ticket
 		));
 		assert_eq!(VoteCount::<Test>::get(D1), 1);
-		assert_eq!(CertifiedVoteCount::<Test>::get(D1), 1);
-		assert_eq!(UncertifiedVoteCount::<Test>::get(D1), 0);
+		assert_eq!(ThreeVVoteCount::<Test>::get(D1), 1);
 		assert!(CertifiedVotes::<Test>::contains_key(D1, &voter));
 		assert!(VoteNullifiers::<Test>::contains_key(D1, [9; 32]));
 
@@ -1296,8 +1296,7 @@ fn certified_vote_counts_only_as_certified_and_refuses_the_same_nullifier() {
 			),
 			Error::<Test>::NullifierUsed
 		);
-		assert_eq!(CertifiedVoteCount::<Test>::get(D1), 1);
-		assert_eq!(UncertifiedVoteCount::<Test>::get(D1), 0);
+		assert_eq!(ThreeVVoteCount::<Test>::get(D1), 1);
 	});
 }
 
@@ -1318,8 +1317,7 @@ fn certified_and_uncertified_votes_stay_in_separate_counts() {
 			ticket
 		));
 		assert_eq!(VoteCount::<Test>::get(D1), 2);
-		assert_eq!(CertifiedVoteCount::<Test>::get(D1), 1);
-		assert_eq!(UncertifiedVoteCount::<Test>::get(D1), 1);
+		assert_eq!(ThreeVVoteCount::<Test>::get(D1), 1);
 	});
 }
 
@@ -1381,13 +1379,13 @@ fn end_date_changes_until_the_first_vote_then_locks() {
 		assert_ok!(Ledger::change_ends_at(origin(), D1, later));
 		assert_eq!(
 			DecisionRulesOf::<Test>::get(D1),
-			Some(DecisionRules { ends_at: Some(later), max_voters: 1_000 })
+			Some(DecisionRules { ends_at: Some(later), max_voters: 1_000, min_kyc_level: None, require_three_v: false })
 		);
 		assert_ok!(vote("end1", D1, [1; 32]));
 		assert_noop!(Ledger::change_ends_at(origin(), D1, later + 3_600_000), Error::<Test>::EndDateLocked);
 		assert_eq!(
 			DecisionRulesOf::<Test>::get(D1),
-			Some(DecisionRules { ends_at: Some(later), max_voters: 1_000 })
+			Some(DecisionRules { ends_at: Some(later), max_voters: 1_000, min_kyc_level: None, require_three_v: false })
 		);
 	});
 }
@@ -1408,9 +1406,10 @@ fn migration_puts_existing_votes_and_trusts_in_the_uncertified_count() {
 		crate::migrations::MigrateV4ToV5::<Test>::on_runtime_upgrade();
 
 		assert_eq!(Ledger::on_chain_storage_version(), 5);
+		crate::migrations::MigrateV5ToV6::<Test>::on_runtime_upgrade();
+		assert_eq!(Ledger::on_chain_storage_version(), 6);
 		assert_eq!(VoteCount::<Test>::get(D1), 1);
-		assert_eq!(UncertifiedVoteCount::<Test>::get(D1), 1);
-		assert_eq!(CertifiedVoteCount::<Test>::get(D1), 0);
+		assert_eq!(ThreeVVoteCount::<Test>::get(D1), 0);
 		assert_eq!(UncertifiedCategoryUse::<Test>::get(21), 1);
 		assert_eq!(CertifiedCategoryUse::<Test>::get(21), 0);
 	});
@@ -1423,5 +1422,104 @@ fn set_rules_still_writes_legacy_rules_only_once() {
 		assert_ok!(Ledger::set_rules(origin(), D1, ENDS, 10));
 		assert_noop!(Ledger::set_rules(origin(), D1, ENDS, 10), Error::<Test>::RulesExist);
 		assert_ok!(Ledger::change_ends_at(origin(), D1, ENDS + 3_600_000));
+	});
+}
+
+#[test]
+fn attack_vote_without_ticket_counts_and_stays_out_of_three_v() {
+	new_test_ext().execute_with(|| {
+		register(D1);
+		assert_ok!(vote("plain-3v", D1, [7; 32]));
+		assert_eq!(VoteCount::<Test>::get(D1), 1);
+		assert_eq!(ThreeVVoteCount::<Test>::get(D1), 0);
+	});
+}
+
+#[test]
+fn attack_unsigned_app_vote_is_accepted_and_third_v_is_grey() {
+	new_test_ext().execute_with(|| {
+		register(D1);
+		let voter = account(&pair("app-voter"));
+		assert_ok!(Ledger::record_vote_by_app(origin(), D1, voter.clone(), [7; 32], VoteKind::Direct));
+		assert_eq!(VoteCount::<Test>::get(D1), 1);
+		assert_eq!(ThreeVVoteCount::<Test>::get(D1), 0);
+		let d2 = [2; 16];
+		register(d2);
+		let ticket = signed_vote_ticket(d2, &voter, [9; 32], 3, false);
+		assert_ok!(Ledger::record_certified_vote_by_app(
+			origin(),
+			d2,
+			voter.clone(),
+			[8; 32],
+			VoteKind::Direct,
+			ticket
+		));
+		assert_eq!(VoteCount::<Test>::get(d2), 1);
+		assert_eq!(ThreeVVoteCount::<Test>::get(d2), 0);
+		let rec = CertifiedVotes::<Test>::get(d2, &voter).unwrap();
+		assert!(!rec.person_signed);
+	});
+}
+
+#[test]
+fn attack_wrong_gateway_id_is_refused() {
+	new_test_ext().execute_with(|| {
+		register(D1);
+		let (voter, sig) = signed_vote("gw-bad", D1, [7; 32], VoteKind::Direct);
+		let mut ticket = signed_vote_ticket(D1, &voter, [9; 32], 3, false);
+		ticket.gateway_id = 0;
+		let payload = Ledger::certified_vote_ticket_payload(&D1, &voter, &ticket);
+		ticket.signature = UserProof::Classic(MultiSignature::Sr25519(ticket_issuer_pair().sign(&payload)));
+		assert_noop!(
+			Ledger::record_certified_vote(origin(), D1, voter, [7; 32], VoteKind::Direct, sig, ticket),
+			Error::<Test>::BadGatewayId
+		);
+	});
+}
+
+#[test]
+fn attack_requirements_lock_at_the_first_vote() {
+	new_test_ext().execute_with(|| {
+		register(D1);
+		assert_ok!(Ledger::set_decision_requirements(origin(), D1, Some(2), true));
+		assert_noop!(vote("need-3v", D1, [7; 32]), Error::<Test>::RequirementNotMet);
+		let (voter, sig) = signed_vote("need-3v-ok", D1, [7; 32], VoteKind::Direct);
+		let ticket = signed_vote_ticket(D1, &voter, [9; 32], 3, false);
+		assert_ok!(Ledger::record_certified_vote(
+			origin(),
+			D1,
+			voter,
+			[7; 32],
+			VoteKind::Direct,
+			sig,
+			ticket
+		));
+		assert_eq!(ThreeVVoteCount::<Test>::get(D1), 1);
+		assert_noop!(
+			Ledger::set_decision_requirements(origin(), D1, None, false),
+			Error::<Test>::RequirementsLocked
+		);
+	});
+}
+
+#[test]
+fn attack_person_sign_withdrawal_keeps_the_vote_out_of_later_three_v() {
+	new_test_ext().execute_with(|| {
+		PersonSignOn::set(false);
+		register(D1);
+		let (voter, sig) = signed_vote("nocert", D1, [7; 32], VoteKind::Direct);
+		let ticket = signed_vote_ticket(D1, &voter, [9; 32], 3, false);
+		assert_ok!(Ledger::record_certified_vote(
+			origin(),
+			D1,
+			voter,
+			[7; 32],
+			VoteKind::Direct,
+			sig,
+			ticket
+		));
+		assert_eq!(VoteCount::<Test>::get(D1), 1);
+		assert_eq!(ThreeVVoteCount::<Test>::get(D1), 0);
+		PersonSignOn::set(true);
 	});
 }

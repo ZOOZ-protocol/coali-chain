@@ -1,4 +1,5 @@
 use crate as pallet_coali_ledger;
+use alloc::vec::Vec;
 use frame_support::{derive_impl, parameter_types, traits::Contains};
 use frame_system::EnsureRoot;
 use sp_core::{sr25519, Pair};
@@ -67,6 +68,32 @@ parameter_types! {
 	pub static MaxTrustsPerBlock: u32 = 32;
 	pub static TrustBlockQuota: sp_runtime::Perbill = sp_runtime::Perbill::from_percent(15);
 	pub static TrustChangePeriod: u64 = 3_600_000;
+	pub static PersonSignOn: bool = true;
+}
+
+pub struct MockThreeV;
+impl pallet_coali_ledger::ThreeVLookup<AccountId32> for MockThreeV {
+	fn approved_gateway(id: u32) -> Option<(AccountId32, u8)> {
+		if id == 1 {
+			Some((ticket_issuer(), 1))
+		} else {
+			None
+		}
+	}
+	fn gateway_id_of(key: &AccountId32) -> Option<u32> {
+		if *key == ticket_issuer() {
+			Some(1)
+		} else {
+			None
+		}
+	}
+	fn person_sign_version(_app: &AccountId32) -> Option<Vec<u8>> {
+		if PersonSignOn::get() {
+			Some(b"test".to_vec())
+		} else {
+			None
+		}
+	}
 }
 
 /// Unix time in ms set by the tests (`set_now`).
@@ -109,6 +136,7 @@ impl pallet_coali_ledger::Config for Test {
 	type IsCertifiedTicketIssuer = TicketIssuers;
 	type CertifiedTicketPq = ();
 	type MaxTicketTtl = frame_support::traits::ConstU64<86_400_000>;
+	type ThreeV = MockThreeV;
 	type WeightInfo = ();
 }
 

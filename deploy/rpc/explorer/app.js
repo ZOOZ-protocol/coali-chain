@@ -235,6 +235,10 @@ function eventLabel(e, me) {
       return `🪪 ${t("KYC erased for", "KYC effacé pour")} ${addr(d.kycAddress || d.kyc_address)}`;
     case "identity.KycExpired":
       return `🪪 ${t("KYC expired for", "KYC expiré pour")} ${addr(d.kycAddress || d.kyc_address)}`;
+    case "coaliLedger.VoteThreeV":
+      return `🗳️ ${t("Vote", "Vote")} ${decLink(d.decisionId)} · KYC L${esc(d.level)}`;
+    case "coaliLedger.TrustThreeV":
+      return `🤝 ${t("Trust", "Trust")} · KYC L${esc(d.level)}`;
     case "coaliLedger.CertifiedVoteRecorded":
       return `🗳️ ${t("Certified ZOOZ vote", "Vote certifié ZOOZ")} L${esc(d.level)} ${decLink(d.decisionId)}`;
     case "coaliLedger.CertifiedTrustRecorded":
@@ -541,6 +545,7 @@ async function accountPage(id, p) {
     a.verified && `<span class="tag ok">🪪 ${t("Identity verified", "Identité vérifiée")}</span>`,
     a.kyc?.length && `<span class="tag ok">🪪 KYC L${esc(Math.max(...a.kyc.map((k) => k.level)))}</span>`,
     a.attester && `<span class="tag acc">${t("Approved app", "App approuvée")}</span>`,
+    a.personSignCert && `<span class="tag ok">${t("Person-sign certified", "Signature personne certifiée")}</span>`,
     a.pqKey && pqBadge({ pqKey: true }),
   ].filter(Boolean).join(" ");
   const last = a.history[a.history.length - 1];
@@ -555,6 +560,7 @@ async function accountPage(id, p) {
       <div><div class="k">${t("Role", "Rôle")}</div><div>${tags || `<span class="muted">${t("Regular account", "Compte standard")}</span>`}</div></div>
       <div><div class="k">${t("Trusts received", "Trusts reçus")}</div><div>${num(a.trustReceived)} <span class="muted sm">${t("people", "personnes")}</span></div></div>
       ${a.kyc?.length ? `<div><div class="k">KYC</div><div>${a.kyc.map((k) => `L${esc(k.level)} · ${k.over18 ? "18+" : t("under 18", "mineur")} · ${k.certifiedZooz ? t("certified ZOOZ", "certifié ZOOZ") : t("not certified", "non certifié")}<br><span class="muted sm">${t("attested by", "attesté par")} ${addr(k.attester)} · ${date(k.attestedAt)} · ${t("expires", "expire")} ${date(k.expiresAt)}</span>`).join("<br>")}</div></div>` : `<div><div class="k">KYC</div><div class="muted">${t("No KYC on this address", "Pas de KYC sur cette adresse")}</div></div>`}
+      ${a.personSignCert ? `<div><div class="k">${t("Signed by the person", "Signé par la personne")}</div><div>${t("version", "version")} ${esc(a.personSignCert.version)} ${t("of", "du")} ${date(a.personSignCert.versionDate)} · ${t("verified on", "vérifiée le")} ${date(a.personSignCert.verifiedAt)}</div></div>` : a.attester ? `<div><div class="k">${t("Signed by the person", "Signé par la personne")}</div><div class="muted">${t("This app version is not certified by ZOOZ. Votes sent by the app stay grey on that check.", "Cette version d'app n'est pas certifiée par ZOOZ. Les votes envoyés par l'app restent gris sur ce contrôle.")}</div></div>` : ""}
       ${a.trustByCategory?.length ? `<div><div class="k">${t("By category", "Par catégorie")}</div><div>${a.trustByCategory
         .map((c) => `${catLabel(c.category)} <b>${num(c.count)}</b>${c.app ? ` <span class="muted sm">${t("in", "dans")} ${addr(c.app, 6)}</span>` : ""}`)
         .join("<br>")}</div></div>` : ""}
@@ -569,10 +575,20 @@ async function accountPage(id, p) {
   <div class="card scroll"><div class="card-h">${t("Transactions", "Transactions")} <span class="muted sm">${t("Latest", "Les")} ${a.history.length} ${t("of", "plus récentes sur")} ${num(a.total)}</span></div>${txTable(a.history, a.address)}${a.history.length === 25 ? pager(`/account/${a.address}`, last) : ""}</div>`;
 }
 
-async function decisionPage(id) {
+function threeVAllGreen(v) {
+  return !!(v?.kyc?.ok && v?.antiDuplicate?.ok && v?.personSigned?.ok);
+}
+
+async function decisionPage(id, p = {}) {
   const d = await get(`/decision/${encodeURIComponent(id)}`);
   if (!d) return notFound();
   const votes = d.events.filter((e) => e.method === "VoteRecorded");
+  for (const e of votes) {
+    const vote = await get(`/vote?id=${encodeURIComponent(d.id)}&voter=${encodeURIComponent(e.data.voter)}`);
+    e.threeV = vote?.threeV ?? null;
+  }
+  const onlyThreeV = p.show === "3v";
+  const shownVotes = onlyThreeV ? votes.filter((e) => threeVAllGreen(e.threeV)) : votes;
   const snaps = d.events.filter((e) => e.method === "SnapshotPublished");
   const reg = d.events.find((e) => e.method === "DecisionRegistered");
   const fin = snaps.find((e) => e.data.isFinal);
@@ -620,9 +636,12 @@ async function decisionPage(id) {
     ${kvRow(t("Votes recorded", "Votes enregistrés"), `<b>${num(d.votes)}</b>${d.maxVoters !== null ? ` <span class="muted">/ ${num(d.maxVoters)} ${t("eligible voters declared by the app", "électeurs éligibles déclarés par l'app")}</span>` : ""}`, t("Votes are signed with keys the app holds for its users; the chain refuses more votes than the electorate the app declared publicly.", "Les votes sont signés avec des clés que l'app détient pour ses utilisateurs ; la chaîne refuse plus de votes que l'électorat déclaré publiquement par l'app."))}
   </div>
   <div class="grid2" style="margin-top:18px">
-    <div class="card"><div class="card-h">${t("Certified ZOOZ", "Certifié ZOOZ")}</div><div style="padding:16px"><div class="bal">${num(d.certifiedVotes ?? 0)}</div><div class="muted sm">${t("votes with a certified ticket", "votes avec un ticket certifié")}${d.certifiedWeightMillis ? ` · ${t("weighted score", "score pondéré")} ${(Number(d.certifiedWeightMillis) / 1000).toFixed(1)}` : ""}</div></div></div>
-    <div class="card"><div class="card-h">${t("Not certified", "Non certifié")}</div><div style="padding:16px"><div class="bal">${num(d.uncertifiedVotes ?? d.votes)}</div><div class="muted sm">${t("votes without a certified ticket, counted as written", "votes sans ticket certifié, comptés tels quels")}</div></div></div>
+    <div class="card"><div class="card-h">${t("All votes", "Tous les votes")}</div><div style="padding:16px"><div class="bal">${num(d.votes)}</div><div class="muted sm">${t("each vote counts as 1", "chaque vote compte pour 1")}</div></div></div>
+    <div class="card"><div class="card-h">${t("With 3 V", "Avec 3 V")}</div><div style="padding:16px"><div class="bal">${num(d.threeVVotes ?? 0)}</div><div class="muted sm">${t("KYC, anti-duplicate and signed by the person", "KYC, anti-doublon et signé par la personne")}</div></div></div>
   </div>
+  <div class="note">${t("Show", "Afficher")} : <a href="/decision/${esc(d.id)}">${onlyThreeV ? t("All", "Tous") : `<b>${t("All", "Tous")}</b>`}</a> · <a href="/decision/${esc(d.id)}?show=3v">${onlyThreeV ? `<b>${t("3 V only", "3 V seulement")}</b>` : t("3 V only", "3 V seulement")}</a></div>
+  ${(d.byGateway ?? []).length ? `<div class="card" style="margin-top:18px"><div class="card-h">${t("Totals by gateway", "Totaux par passerelle")}</div><div style="padding:16px">${(d.byGateway ?? []).map((g) => `${num(g.votes)} ${t("via", "via")} ${esc(g.name || ("#" + g.gatewayId))}`).join(" · ")}<div class="muted sm" style="margin-top:8px">${t("Duplicates possible between gateways.", "Doublons possibles entre passerelles.")}</div></div></div>` : ""}
+  ${d.requirements?.requireThreeV || d.requirements?.minKycLevel ? `<div class="note">${t("Requirement", "Exigence")} : ${d.requirements.minKycLevel ? `KYC L${esc(d.requirements.minKycLevel)}` : ""} ${d.requirements.requireThreeV ? "3 V" : ""}</div>` : `<div class="note">${t("Requirement: none (open)", "Exigence : aucune (ouverte)")}</div>`}
   <div class="card kv">
     ${d.endsAt ? kvRow(t("Voting ends", "Fin du vote"), `🕒 ${date(d.endsAt)}`, t("The chain refuses final results before this time", "La chaîne refuse des résultats définitifs avant cette date")) : ""}
     ${d.voteLog ? kvRow(t("Vote log", "Journal des votes"), `<span class="mono sm">${esc(d.voteLog)}</span>`, t("Running fingerprint of every vote, in order, computed by the chain itself", "Empreinte cumulée de chaque vote, dans l'ordre, calculée par la chaîne elle-même")) : ""}
@@ -633,9 +652,9 @@ async function decisionPage(id) {
   </div>
   ${snaps.length ? `<div class="card scroll" style="margin-top:18px"><div class="card-h">${t("Results anchored", "Résultats ancrés")}</div><table><thead><tr><th>${t("Snapshot", "Instantané")}</th><th>${t("Block", "Bloc")}</th><th>${t("Age", "Âge")}</th><th>${t("Merkle root (fingerprint of all votes)", "Racine de Merkle (empreinte de tous les votes)")}</th><th>${t("Status", "Statut")}</th><th></th></tr></thead><tbody>
     ${snaps.map((e) => `<tr><td>#${esc(e.data.seq)}</td><td>${blk(e.n)}</td><td class="muted">${ago(e.ts)}</td><td class="mono sm">${esc(short(e.data.merkleRoot, 14))}</td><td>${e.data.isFinal ? `<span class="tag ok">${t("final", "définitif")}</span>` : `<span class="tag">${t("interim", "intermédiaire")}</span>`}</td><td><a href="/tx/${e.n}-${e.x}">${t("details", "détails")}</a></td></tr>`).join("")}</tbody></table></div>` : ""}
-  <div class="card scroll" style="margin-top:18px"><div class="card-h">${t("Anonymous votes", "Votes anonymes")} (${num(d.votes)})</div>
-  ${votes.length ? `<table><thead><tr><th>${t("One-time voter address", "Adresse de vote unique")} ${help(t("Created for this vote only: not linked to a person", "Créée pour ce vote uniquement : non reliée à une personne"))}</th><th>${t("Type", "Type")}</th><th>${t("Choice", "Choix")}</th><th>${t("Block", "Bloc")}</th><th>${t("Age", "Âge")}</th><th></th></tr></thead><tbody>
-    ${votes.map((e) => `<tr><td>${addr(e.data.voter, 8)}</td><td>${JSON.stringify(e.data.kind).includes("Inferred") ? `<span class="tag acc">${t("From board", "Via board")}</span>` : `<span class="tag">${t("Direct", "Direct")}</span>`}</td><td class="choice" data-voter="${esc(e.data.voter)}" title="${esc(e.data.commitment)}">🔒 <span class="muted">${t("sealed", "scellé")}</span></td><td>${blk(e.n)}</td><td class="muted">${ago(e.ts)}</td><td><a href="/tx/${e.n}-${e.x}">${t("details", "détails")}</a></td></tr>`).join("")}</tbody></table>` : `<div class="empty">${t("No vote yet.", "Aucun vote pour l'instant.")}</div>`}</div>`;
+  <div class="card scroll" style="margin-top:18px"><div class="card-h">${t("Anonymous votes", "Votes anonymes")} (${num(shownVotes.length)})</div>
+  ${shownVotes.length ? `<table><thead><tr><th>${t("One-time voter address", "Adresse de vote unique")} ${help(t("Created for this vote only: not linked to a person", "Créée pour ce vote uniquement : non reliée à une personne"))}</th><th>${t("Certification", "Certification")}</th><th>${t("Choice", "Choix")}</th><th>${t("Block", "Bloc")}</th><th>${t("Age", "Âge")}</th><th></th></tr></thead><tbody>
+    ${shownVotes.map((e) => `<tr><td>${addr(e.data.voter, 8)}</td><td>${threeVBadges(e.threeV)}</td><td class="choice" data-voter="${esc(e.data.voter)}" title="${esc(e.data.commitment)}">🔒 <span class="muted">${t("sealed", "scellé")}</span></td><td>${blk(e.n)}</td><td class="muted">${ago(e.ts)}</td><td><a href="/tx/${e.n}-${e.x}">${t("details", "détails")}</a></td></tr>`).join("")}</tbody></table>` : `<div class="empty">${onlyThreeV ? t("No vote with 3 V yet.", "Aucun vote avec 3 V pour l'instant.") : t("No vote yet.", "Aucun vote pour l'instant.")}</div>`}</div>`;
 }
 
 async function countResults(id) {
@@ -758,11 +777,38 @@ async function runVerify(evt) {
 }
 window.runVerify = runVerify;
 
+function threeVBadges(v) {
+  const kyc = v?.kyc?.ok;
+  const anti = v?.antiDuplicate?.ok;
+  const person = v?.personSigned?.ok;
+  const mark = (ok) => `<span class="${ok ? "ok" : "no"}">${ok ? "✓" : "–"}</span>`;
+  const gw = v?.antiDuplicate?.gatewayName || "";
+  const independent = v?.antiDuplicate?.kind === 2;
+  const tip = `<span class="tip"><b>${[kyc, anti, person].filter(Boolean).length}/3</b><br>
+    ${kyc ? "✓" : "–"} ${t("KYC", "KYC")}${kyc ? ` L${esc(v.kyc.level)}${v.kyc.attesterName ? `, ${esc(v.kyc.attesterName)}` : ""}` : ""}<br>
+    ${anti ? "✓" : "–"} ${t("Anti-duplicate", "Anti-doublon")}${anti ? ` ${esc(gw)}${independent ? ` · ${t("guaranteed only inside this gateway", "garanti seulement dans cette passerelle")}` : ""}` : ""}<br>
+    ${person ? "✓" : "–"} ${person ? t("Signed by the person", "Signé par la personne") : t("Not signed by the person", "Pas signé par la personne")}</span>`;
+  return `<span class="v">${mark(kyc)}${mark(anti)}${mark(person)}${tip}</span>`;
+}
+
 async function votesPage(p) {
   const tab = p.tab || "votes";
-  const kinds = { votes: "coaliLedger.VoteRecorded,coaliLedger.CertifiedVoteRecorded", trusts: "coaliLedger.TrustRecorded", decisions: "coaliLedger.DecisionRegistered", results: "coaliLedger.SnapshotPublished", identity: "identity.KycAttested,identity.KycRevoked,identity.KycErased,identity.KycExpired,proofOfTrust.IdentityAttested" };
+  const kinds = { votes: "coaliLedger.VoteRecorded", trusts: "coaliLedger.TrustRecorded", decisions: "coaliLedger.DecisionRegistered", results: "coaliLedger.SnapshotPublished", identity: "identity.KycAttested,identity.KycRevoked,identity.KycErased,identity.KycExpired,proofOfTrust.IdentityAttested" };
   const names = { votes: t("Votes", "Votes"), trusts: "Trusts", decisions: t("Decisions", "Décisions"), results: t("Results", "Résultats"), identity: t("Identity", "Identité") };
   const rows = await get(`/events?kind=${kinds[tab]}&limit=50${p.before ? "&before=" + p.before : ""}`);
+  if (tab === "votes") {
+    for (const e of rows) {
+      const vote = await get(`/vote?id=${encodeURIComponent(e.data.decisionId)}&voter=${encodeURIComponent(e.data.voter)}`);
+      e.threeV = vote?.threeV ?? null;
+    }
+  }
+  if (tab === "trusts") {
+    for (const e of rows) {
+      if (e.method !== "TrustRecorded" || isRevoke(e.data)) continue;
+      const trust = await get(`/trust?truster=${encodeURIComponent(e.data.truster)}&trusted=${encodeURIComponent(e.data.trusted)}&category=${encodeURIComponent(e.data.category ?? 0)}`);
+      e.threeV = trust?.threeV ?? null;
+    }
+  }
   const notes = {
     votes: t("Each line is one vote. The voter uses an address created for this vote only, and the choice is sealed 🔒: nobody can see who voted or what, but everyone can check that the vote exists and was counted. Click a decision to see all its votes and results.", "Chaque ligne est un vote. Le votant utilise une adresse créée pour ce seul vote, et le choix est scellé 🔒 : personne ne voit qui a voté ni quoi, mais tout le monde peut vérifier que le vote existe et a été compté. Cliquez sur une décision pour voir tous ses votes et ses résultats."),
     trusts: t("Public trusts between people (pseudonymous addresses, no names). Trust decides who represents whom, and who can become a validator: this is Proof of Trust.", "Les trusts publics entre personnes (adresses pseudonymes, sans nom). La confiance décide qui représente qui, et qui peut devenir validateur : c'est le Proof of Trust."),
@@ -771,8 +817,8 @@ async function votesPage(p) {
     identity: t("KYC is written on a dedicated address: level, adult yes/no, attester, date, expiry, certified ZOOZ or not. No name, document, person code or person country is written on chain.", "Le KYC est écrit sur une adresse dédiée : niveau, majeur oui/non, attesteur, date, expiration, certifié ZOOZ ou non. Aucun nom, document, code personne ni pays de la personne n'est écrit sur la chaîne."),
   };
   const heads = {
-    votes: [t("Decision", "Décision"), t("Anonymous voter", "Votant anonyme"), t("Type", "Type"), t("Choice", "Choix")],
-    trusts: [t("Person", "Personne"), "", t("Trusts", "Fait confiance à"), t("Category", "Catégorie")],
+    votes: [t("Decision", "Décision"), t("Anonymous voter", "Votant anonyme"), t("Certification", "Certification"), t("Choice", "Choix")],
+    trusts: [t("Person", "Personne"), "", t("Trusts", "Fait confiance à"), t("Category", "Catégorie"), t("Certification", "Certification")],
     decisions: [t("Decision", "Décision"), t("Category", "Catégorie"), t("Text fingerprint", "Empreinte du texte"), ""],
     results: [t("Decision", "Décision"), t("Snapshot", "Instantané"), t("Merkle root", "Racine de Merkle"), t("Status", "Statut")],
     identity: [t("KYC address", "Adresse KYC"), t("Level", "Niveau"), t("Adult", "Majeur"), t("Attested by", "Attesté par"), t("Certified", "Certifié"), t("Expires", "Expire")],
@@ -780,12 +826,11 @@ async function votesPage(p) {
   const col = (e) => {
     const d = e.data;
     if (tab === "votes") {
-      if (e.method === "CertifiedVoteRecorded") return `<td>${decLink(d.decisionId)}</td><td>${addr(d.voter)}</td><td><span class="tag ok">${t("Certified", "Certifié")} L${esc(d.level)}</span></td><td>🔒 <span class="muted">${t("sealed", "scellé")}</span></td>`;
-      return `<td>${decLink(d.decisionId)} ${pqBadge(d)}</td><td>${addr(d.voter)}</td><td>${JSON.stringify(d.kind).includes("Inferred") ? `<span class="tag acc">${t("From board", "Via board")}</span>` : `<span class="tag">${t("Direct", "Direct")}</span>`}</td><td>🔒 <span class="muted">${t("sealed", "scellé")}</span></td>`;
+      return `<td>${decLink(d.decisionId)} ${pqBadge(d)}</td><td>${addr(d.voter)}</td><td>${threeVBadges(e.threeV)}</td><td>🔒 <span class="muted">${t("sealed", "scellé")}</span></td>`;
     }
     if (tab === "trusts") {
-      if (e.method === "CertifiedTrustRecorded") return `<td>${addr(d.truster)}</td><td><span class="tag ok">${t("Certified", "Certifié")} L${esc(d.level)}</span></td><td>${addr(d.trusted)}</td><td>${d.category && d.category !== "0" ? catLabel(d.category) : `<span class="muted">${t("general", "générale")}</span>`}</td>`;
-      return `<td>${addr(d.truster)} ${pqBadge(d)}</td><td>${isRevoke(d) ? `<span class="tag bad">✕ ${t("withdrew", "retire")}</span>` : `<span class="arrow">→</span>`}</td><td>${addr(d.trusted)}</td><td>${d.category && d.category !== "0" ? catLabel(d.category) : `<span class="muted">${t("general", "générale")}</span>`}</td>`;
+      if (e.method === "CertifiedTrustRecorded") return `<td>${addr(d.truster)}</td><td><span class="tag ok">${t("Certified", "Certifié")} L${esc(d.level)}</span></td><td>${addr(d.trusted)}</td><td>${d.category && d.category !== "0" ? catLabel(d.category) : `<span class="muted">${t("general", "générale")}</span>`}</td><td>${threeVBadges(e.threeV)}</td>`;
+      return `<td>${addr(d.truster)} ${pqBadge(d)}</td><td>${isRevoke(d) ? `<span class="tag bad">✕ ${t("withdrew", "retire")}</span>` : `<span class="arrow">→</span>`}</td><td>${addr(d.trusted)}</td><td>${d.category && d.category !== "0" ? catLabel(d.category) : `<span class="muted">${t("general", "générale")}</span>`}</td><td>${isRevoke(d) ? "" : threeVBadges(e.threeV)}</td>`;
     }
     if (tab === "decisions") return `<td>${decLink(d.decisionId, 8)}</td><td>${catLabel(d.category)}</td><td class="mono sm">${esc(short(d.contentHash, 10))}</td><td></td>`;
     if (tab === "results") return `<td>${decLink(d.decisionId, 8)}</td><td>#${esc(d.seq)}</td><td class="mono sm">${esc(short(d.merkleRoot, 10))}</td><td>${d.isFinal ? `<span class="tag ok">${t("final", "définitif")}</span>` : `<span class="tag">${t("interim", "intermédiaire")}</span>`}</td>`;
@@ -974,7 +1019,7 @@ async function route() {
     else if (page === "txs") await txsPage(p);
     else if (page === "tx") await txPage(decodeURIComponent(id));
     else if (page === "account") await accountPage(decodeURIComponent(id), p);
-    else if (page === "decision") await decisionPage(decodeURIComponent(id));
+    else if (page === "decision") await decisionPage(decodeURIComponent(id), p);
     else if (page === "votes") await votesPage(p);
     else if (page === "validators") await validatorsPage();
     else if (page === "tokens") await tokensPage(p);

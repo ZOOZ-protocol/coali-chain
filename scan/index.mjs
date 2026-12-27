@@ -220,6 +220,13 @@ function asNum(value) {
   return Number(value.toString());
 }
 
+function optionAppId(value) {
+  if (value == null) return null;
+  if (typeof value === "object" && "isSome" in value) return value.isSome ? Number(value.unwrap().toString()) : null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
 function asBool(value) {
   if (value == null) return false;
   if (typeof value === "boolean") return value;
@@ -240,26 +247,61 @@ function decodeKycList(raw) {
     attestedAt: asNum(r.attestedAt ?? r.attested_at),
     expiresAt: asNum(r.expiresAt ?? r.expires_at),
     certifiedZooz: asBool(r.certifiedZooz ?? r.certified_zooz),
-    appId: r.appId?.isSome ? r.appId.unwrap().toNumber() : (r.appId ?? r.app_id ?? null),
+    appId: optionAppId(r.appId ?? r.app_id),
   }));
 }
 
-async function liveCertified(attester, appId) {
+async function gatewayTotals(decisionId) {
+  if (!api.query.coaliLedger.certifiedVotes) return [];
+  const info = await api.query.coaliLedger.decisions(decisionId);
+  const app = info.isSome ? info.unwrap().registeredBy.toString() : null;
+  const rows = await api.query.coaliLedger.certifiedVotes.entries(decisionId);
+  const map = new Map();
+  for (const [, value] of rows) {
+    const rec = certifiedVoteTags(value.unwrap());
+    const id = rec.gatewayId || 0;
+    if (!id) continue;
+    const cur = map.get(id) ?? { gatewayId: id, name: null, votes: 0, threeV: 0 };
+    cur.votes += 1;
+    const three = await threeVOf(rec, app);
+    if (three.kyc.ok && three.antiDuplicate.ok && three.personSigned.ok) cur.threeV += 1;
+    map.set(id, cur);
+  }
+  const out = [];
+  for (const row of map.values()) {
+    const gw = await gatewayInfo(row.gatewayId);
+    out.push({ ...row, name: gw?.name ?? null });
+  }
+  return out;
+}
+
+async function liveCertified(attester, appId, snapshot) {
+  if (!snapshot) return false;
   if (api.query.proofOfTrust?.identityAttesters) {
     const gateway = await api.query.proofOfTrust.identityAttesters(attester);
     if (gateway?.isSome) return true;
+  }
+  if (api.query.identity?.kycGateways) {
+    const listed = await api.query.identity.kycGateways.entries();
+    for (const [, value] of listed) {
+      const g = value.unwrap();
+      if (g.approved.isTrue && g.key.toString() === attester) return true;
+    }
   }
   if (appId == null || !api.query.identity?.apps) return false;
   const app = await api.query.identity.apps(appId);
   if (!app || app.isNone) return false;
   const info = app.unwrap();
-  return info.status.toString() === "Approved" && info.identityAttesterApproved.isTrue;
+  const current = info.attester?.isSome ? info.attester.unwrap().toString() : null;
+  return info.status.toString() === "Approved" && info.identityAttesterApproved.isTrue && current === attester;
 }
 
 async function withLiveKyc(list) {
+  const now = Date.now();
   const out = [];
   for (const row of list) {
-    out.push({ ...row, certifiedZooz: await liveCertified(row.attester, row.appId) });
+    if (row.expiresAt && row.expiresAt <= now) continue;
+    out.push({ ...row, certifiedZooz: await liveCertified(row.attester, row.appId, row.certifiedZooz) });
   }
   return out;
 }
@@ -270,7 +312,76 @@ function certifiedVoteTags(record) {
     over18: asBool(record.over18 ?? record.over_18),
     attester: record.attester?.toString?.() ?? String(record.attester),
     countsAsNational: asBool(record.countsAsNational ?? record.counts_as_national),
-    weightMillis: asNum(record.weightMillis ?? record.weight_millis),
+    gatewayId: asNum(record.gatewayId ?? record.gateway_id),
+    personSigned: asBool(record.personSigned ?? record.person_signed),
+    appVersion: record.appVersion?.toUtf8?.() ?? record.app_version ?? "",
+  };
+}
+
+function certifiedTrustTags(record) {
+  return {
+    level: asNum(record.level),
+    over18: asBool(record.over18 ?? record.over_18),
+    attester: record.attester?.toString?.() ?? String(record.attester),
+    gatewayId: asNum(record.gatewayId ?? record.gateway_id),
+    personSigned: asBool(record.personSigned ?? record.person_signed),
+    appVersion: record.appVersion?.toUtf8?.() ?? record.app_version ?? "",
+  };
+}
+
+async function gatewayInfo(id) {
+  if (!id || !api.query.identity?.kycGateways) return null;
+  const g = await api.query.identity.kycGateways(id);
+  if (!g || g.isNone) return null;
+  const v = g.unwrap();
+  return {
+    id,
+    name: v.name.toUtf8?.() ?? String(v.name),
+    antiDuplicate: asNum(v.antiDuplicate ?? v.anti_duplicate),
+    approved: asBool(v.approved),
+    key: v.key.toString(),
+  };
+}
+
+async function threeVOf(record, appAttester) {
+  if (!record) {
+    return {
+      kyc: { ok: false, level: 0, attester: null, attesterName: null, gatewayId: 0 },
+      antiDuplicate: { ok: false, kind: 0, gatewayName: null, scope: null },
+      personSigned: { ok: false, appCertified: false, version: null, versionDate: null, verifiedAt: null },
+    };
+  }
+  const gw = await gatewayInfo(record.gatewayId);
+  const kycOk = record.level >= 1 && record.level <= 3;
+  const antiOk = !!(gw && gw.approved && (gw.antiDuplicate === 1 || gw.antiDuplicate === 2));
+  let cert = null;
+  if (appAttester && api.query.identity?.appPersonSignCerts) {
+    const c = await api.query.identity.appPersonSignCerts(appAttester);
+    if (c && c.isSome) {
+      const v = c.unwrap();
+      cert = {
+        version: v.version.toUtf8?.() ?? String(v.version),
+        versionDate: asNum(v.versionDate ?? v.version_date),
+        verifiedAt: asNum(v.verifiedAt ?? v.verified_at),
+      };
+    }
+  }
+  const personOk = !!(record.personSigned && cert && record.appVersion && cert.version === record.appVersion);
+  return {
+    kyc: { ok: kycOk, level: record.level, attester: record.attester, attesterName: gw?.name ?? null, gatewayId: record.gatewayId },
+    antiDuplicate: {
+      ok: antiOk,
+      kind: gw?.antiDuplicate ?? 0,
+      gatewayName: gw?.name ?? null,
+      scope: antiOk ? "gateway" : null,
+    },
+    personSigned: {
+      ok: personOk,
+      appCertified: !!cert,
+      version: cert?.version ?? null,
+      versionDate: cert?.versionDate ?? null,
+      verifiedAt: cert?.verifiedAt ?? null,
+    },
   };
 }
 
@@ -1001,6 +1112,10 @@ const routes = {
     const certified = api.query.coaliLedger.certifiedVotes
       ? await api.query.coaliLedger.certifiedVotes(id, voter)
       : null;
+    const info = await api.query.coaliLedger.decisions(id);
+    const app = info.isSome ? info.unwrap().registeredBy.toString() : null;
+    const tags = certified?.isSome ? certifiedVoteTags(certified.unwrap()) : null;
+    const threeV = await threeVOf(tags, app);
     return {
       decisionId: id,
       voter,
@@ -1008,8 +1123,36 @@ const routes = {
       kind: r.kind.toString(),
       recordedAt: r.recordedAt.toNumber(),
       certified: !!(certified && certified.isSome),
-      kyc: certified?.isSome ? certifiedVoteTags(certified.unwrap()) : null,
+      kyc: tags,
+      threeV,
       tx: e ? `${e.n}-${e.x}` : null,
+    };
+  },
+
+  async trust(p) {
+    const truster = normAddr(p.truster);
+    const trusted = normAddr(p.trusted);
+    const category = Number(p.category ?? 0);
+    if (!truster || !trusted || !Number.isInteger(category) || category < 0) return null;
+    const edge = await api.query.coaliLedger.trustEdges?.(truster, trusted, category);
+    if (!edge || edge.isNone) return null;
+    const certified = api.query.coaliLedger.certifiedTrusts
+      ? await api.query.coaliLedger.certifiedTrusts(truster, trusted, category)
+      : null;
+    const tags = certified?.isSome ? certifiedTrustTags(certified.unwrap()) : null;
+    const ev = q(`SELECT * FROM evs WHERE section='coaliLedger' AND method='TrustRecorded'
+      AND json_extract(data, '$.truster')=? AND json_extract(data, '$.trusted')=?
+      AND CAST(json_extract(data, '$.category') AS INTEGER)=? ORDER BY n DESC LIMIT 1`).get(truster, trusted, category);
+    const xt = ev ? q("SELECT signer FROM xts WHERE n=? AND i=?").get(ev.n, ev.x) : null;
+    const threeV = await threeVOf(tags, xt?.signer ?? null);
+    return {
+      truster,
+      trusted,
+      category,
+      certified: !!(certified && certified.isSome),
+      kyc: tags,
+      threeV,
+      tx: ev ? `${ev.n}-${ev.x}` : null,
     };
   },
 
@@ -1017,7 +1160,7 @@ const routes = {
     const id = String(p.id ?? "").toLowerCase();
     if (!/^0x[0-9a-f]{32}$/.test(id)) return null;
     const L = api.query.coaliLedger;
-    const [info, count, content, snaps, totals, rules, proofs, log, recount, revealed, certifiedCount, uncertifiedCount, certifiedWeight] = await Promise.all([
+    const [info, count, content, snaps, totals, rules, proofs, log, recount, revealed, threeVCount] = await Promise.all([
       L.decisions(id),
       L.voteCount(id),
       L.decisionContent?.(id),
@@ -1028,9 +1171,7 @@ const routes = {
       L.voteLog?.(id),
       L.recountOf?.(id),
       L.revealedCount?.(id),
-      L.certifiedVoteCount?.(id) ?? null,
-      L.uncertifiedVoteCount?.(id) ?? null,
-      L.certifiedVoteWeight?.(id) ?? null,
+      L.threeVVoteCount?.(id) ?? null,
     ]);
     if (info.isNone) return null;
     const d = info.unwrap();
@@ -1074,9 +1215,15 @@ const routes = {
       registeredAt: d.registeredAt.toNumber(),
       closed: d.closed.isTrue,
       votes: count.toNumber(),
-      certifiedVotes: certifiedCount ? certifiedCount.toNumber() : 0,
-      uncertifiedVotes: uncertifiedCount ? uncertifiedCount.toNumber() : (L.uncertifiedVoteCount ? 0 : count.toNumber()),
-      certifiedWeightMillis: certifiedWeight ? certifiedWeight.toNumber() : 0,
+      threeVVotes: threeVCount ? threeVCount.toNumber() : 0,
+      byGateway: await gatewayTotals(id),
+      duplicatesPossibleBetweenGateways: true,
+      requirements: rules?.isSome
+        ? {
+            minKycLevel: rules.unwrap().minKycLevel?.isSome ? rules.unwrap().minKycLevel.unwrap().toNumber() : (rules.unwrap().minKycLevel ?? null),
+            requireThreeV: asBool(rules.unwrap().requireThreeV ?? rules.unwrap().require_three_v),
+          }
+        : { minKycLevel: null, requireThreeV: false },
       endsAt: rules?.isSome ? (rules.unwrap().endsAt.isSome ? rules.unwrap().endsAt.unwrap().toNumber() : null) : null,
       maxVoters: rules?.isSome ? rules.unwrap().maxVoters.toNumber() : null,
       voteLog: log?.isSome ? log.unwrap().toHex() : null,
@@ -1095,18 +1242,16 @@ const routes = {
     const id = String(p.id ?? "").toLowerCase();
     if (!/^0x[0-9a-f]{32}$/.test(id)) return null;
     const L = api.query.coaliLedger;
-    const [info, votes, certifiedCount, uncertifiedCount] = await Promise.all([
+    const [info, votes, threeVCount] = await Promise.all([
       L.decisions(id),
       L.voteCount(id),
-      L.certifiedVoteCount?.(id) ?? null,
-      L.uncertifiedVoteCount?.(id) ?? null,
+      L.threeVVoteCount?.(id) ?? null,
     ]);
     if (info.isNone) return null;
     const closed = info.unwrap().closed.isTrue;
     const n = votes.toNumber();
-    const certifiedVotes = certifiedCount ? certifiedCount.toNumber() : 0;
-    const uncertifiedVotes = uncertifiedCount ? uncertifiedCount.toNumber() : (L.uncertifiedVoteCount ? 0 : n);
-    if (!closed) return { id, closed: false, votes: n, certifiedVotes, uncertifiedVotes, sealed: true };
+    const threeVVotes = threeVCount ? threeVCount.toNumber() : 0;
+    if (!closed) return { id, closed: false, votes: n, threeVVotes, sealed: true };
     const [choices, recount, revealed] = await Promise.all([
       revealedChoices(id, L),
       L.recountOf?.(id),
@@ -1116,8 +1261,7 @@ const routes = {
       id,
       closed: true,
       votes: n,
-      certifiedVotes,
-      uncertifiedVotes,
+      threeVVotes,
       revealed: revealed ? revealed.toNumber() : 0,
       recount: recount?.isSome ? { matches: recount.unwrap().matches.isTrue, votes: recount.unwrap().votes.toNumber() } : null,
       ...choices,
@@ -1236,7 +1380,7 @@ const routes = {
   async account(p) {
     const addr = normAddr(p.id);
     if (!addr) return null;
-    const [info, verified, trustReceived, verifiedTrust, founders, candidateTrust, offline, validators, attester, pqKey, kycRaw] = await Promise.all([
+    const [info, verified, trustReceived, verifiedTrust, founders, candidateTrust, offline, validators, attester, pqKey, kycRaw, personCert] = await Promise.all([
       api.query.system.account(addr),
       api.query.proofOfTrust.verified(addr),
       api.query.coaliLedger.trustReceived(addr),
@@ -1248,7 +1392,15 @@ const routes = {
       api.query.coaliLedger.attesters(addr),
       api.query.pqKeys?.accountPqKeys?.(addr) ?? null,
       api.query.identity?.kycAttestations?.(addr) ?? null,
+      api.query.identity?.appPersonSignCerts?.(addr) ?? null,
     ]);
+    const personSignCert = personCert?.isSome
+      ? {
+          version: personCert.unwrap().version.toUtf8?.() ?? String(personCert.unwrap().version),
+          versionDate: asNum(personCert.unwrap().versionDate ?? personCert.unwrap().version_date),
+          verifiedAt: asNum(personCert.unwrap().verifiedAt ?? personCert.unwrap().verified_at),
+        }
+      : null;
     const kyc = await withLiveKyc(decodeKycList(kycRaw));
     // Per category from runtime 207: domains across apps, positions per app.
     const [inDomains, forPositions] = await Promise.all([
@@ -1282,6 +1434,7 @@ const routes = {
       offline: offline.isSome,
       validator: validators.some((v) => v.eq(addr)),
       attester: attester.isSome,
+      personSignCert,
       pqKey: !!(pqKey && pqKey.isSome),
       produced: q("SELECT COUNT(*) c FROM blocks WHERE author=?").get(addr).c,
       total: q("SELECT COUNT(*) c FROM acts WHERE addr=?").get(addr).c,
@@ -1321,44 +1474,50 @@ function cached(key, ttl, compute) {
 
 http
   .createServer(async (req, res) => {
-    const url = new URL(req.url, "http://x");
-    if (req.method === "POST" && url.pathname === "/api/expect") {
-      res.setHeader("Content-Type", "application/json");
-      if (!expectAllowed(req.headers["x-expect-secret"])) {
-        req.resume();
-        return res.writeHead(404).end(JSON.stringify({ error: "not found" }));
-      }
-      let body = "";
-      req.on("data", (c) => {
-        if (body.length < 2048) body += c;
-      });
-      req.on("end", () => {
-        let tx;
-        try {
-          tx = JSON.parse(body || "{}").tx;
-        } catch {
-          tx = undefined;
-        }
-        expectReceived(typeof tx === "string" ? tx.toLowerCase() : undefined);
-        res.writeHead(204).end();
-      });
-      return;
-    }
-    const parts = url.pathname.replace(/^\/api\/?/, "").split("/").filter(Boolean);
-    const fn = routes[parts[0]];
-    const params = { ...Object.fromEntries(url.searchParams), id: parts[1] ? decodeURIComponent(parts[1]) : undefined };
     res.setHeader("Content-Type", "application/json");
     res.setHeader("Access-Control-Allow-Origin", "*");
-    if (!fn) return res.writeHead(404).end(JSON.stringify({ error: "not found" }));
     try {
+      const url = new URL(req.url, "http://x");
+      if (req.method === "POST" && url.pathname === "/api/expect") {
+        if (!expectAllowed(req.headers["x-expect-secret"])) {
+          req.resume();
+          return res.writeHead(404).end(JSON.stringify({ error: "not found" }));
+        }
+        let body = "";
+        req.on("data", (c) => {
+          if (body.length < 2048) body += c;
+        });
+        req.on("end", () => {
+          let tx;
+          try {
+            tx = JSON.parse(body || "{}").tx;
+          } catch {
+            tx = undefined;
+          }
+          expectReceived(typeof tx === "string" ? tx.toLowerCase() : undefined);
+          res.writeHead(204).end();
+        });
+        return;
+      }
+      const parts = url.pathname.replace(/^\/api\/?/, "").split("/").filter(Boolean);
+      const fn = routes[parts[0]];
+      let id;
+      try {
+        id = parts[1] ? decodeURIComponent(parts[1]) : undefined;
+      } catch {
+        return res.writeHead(400).end(JSON.stringify({ error: "bad request" }));
+      }
+      const params = { ...Object.fromEntries(url.searchParams), id };
+      if (!fn) return res.writeHead(404).end(JSON.stringify({ error: "not found" }));
       const ttl = CACHE_TTL[parts[0]] ?? 2_000;
       const out = await cached(url.pathname + url.search, ttl, () => Promise.resolve(fn(params)).then((o) => (o === null ? null : JSON.stringify(o))));
       if (out === null) return res.writeHead(404).end(JSON.stringify({ error: "not found" }));
       res.end(out);
     } catch (e) {
       console.error(req.url, e);
-      const status = e?.status === 400 ? 400 : 500;
-      res.writeHead(status).end(JSON.stringify({ error: status === 400 ? e.message : "internal error" }));
+      const bad = e?.status === 400 || e instanceof URIError || e instanceof TypeError;
+      const status = bad ? 400 : 500;
+      if (!res.headersSent) res.writeHead(status).end(JSON.stringify({ error: status === 400 ? "bad request" : "internal error" }));
     }
   })
   .listen(PORT, () => console.log(`scan API on :${PORT}, chain ${chainName}`));

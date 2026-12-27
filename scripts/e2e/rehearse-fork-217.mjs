@@ -17,7 +17,7 @@ import {
 
 const WS = process.env.CHAIN_WS ?? "ws://127.0.0.1:9947";
 const WASM = process.env.WASM ?? "/Users/lev2025/Desktop/coali-chain/target/release/wbuild/coali-runtime/coali_runtime.compact.compressed.wasm";
-const EXPECTED_HASH = process.env.EXPECTED_HASH ?? "0x49eb6faa5cd12baa9147ec44b194444cf36e31186351d19bd31c69d46e003832";
+const EXPECTED_HASH = process.env.EXPECTED_HASH ?? "0xfa4b4f5eaf649a8132e9441f41b5c7075a3d2e5c504a62b85d949e9b2f045f7d";
 const UNIT = 1_000_000_000n;
 const DEPOSIT = 100n * UNIT;
 const CHAIN_TAG = stringToU8a("coali-01");
@@ -147,17 +147,14 @@ async function voteTotals(decisionIds) {
   let uncertifiedMatch = 0;
   for (const id of decisionIds) {
     const votes = (await api.query.coaliLedger.voteCount(id)).toNumber();
-    const u = api.query.coaliLedger.uncertifiedVoteCount
-      ? (await api.query.coaliLedger.uncertifiedVoteCount(id)).toNumber()
-      : 0;
-    const c = api.query.coaliLedger.certifiedVoteCount
-      ? (await api.query.coaliLedger.certifiedVoteCount(id)).toNumber()
+    const three = api.query.coaliLedger.threeVVoteCount
+      ? (await api.query.coaliLedger.threeVVoteCount(id)).toNumber()
       : 0;
     voteCount += votes;
-    uncertified += u;
-    certified += c;
+    certified += three;
+    uncertified += votes - three;
     if (votes > 0) voted += 1;
-    if (api.query.coaliLedger.uncertifiedVoteCount && u === votes && c === 0) uncertifiedMatch += 1;
+    if (api.query.coaliLedger.threeVVoteCount && three === 0) uncertifiedMatch += 1;
   }
   return { decisions: decisionIds.length, voted, voteCount, uncertified, certified, uncertifiedMatch };
 }
@@ -187,16 +184,20 @@ async function chainNow() {
   return (await api.query.timestamp.now()).toNumber();
 }
 
-function consent(appId, owner, attester) {
+async function consent(appId, owner, attester) {
+  const nonce = (await api.query.identity.attesterConsentNonce(attester.address)).toNumber();
+  const expiresAt = (await chainNow()) + 3_600_000;
   const payload = api.registry
-    .createType("(Bytes, [u8;8], u32, AccountId)", [
-      u8aToHex(stringToU8a("zooz/identity/attester/v1")),
+    .createType("(Bytes, [u8;8], u32, AccountId, u32, u64)", [
+      u8aToHex(stringToU8a("zooz/identity/attester/v2")),
       CHAIN_TAG,
       appId,
       owner.address,
+      nonce,
+      expiresAt,
     ])
     .toU8a();
-  return { Sr25519: u8aToHex(attester.sign(payload)) };
+  return { expiresAt, signature: { Sr25519: u8aToHex(attester.sign(payload)) } };
 }
 
 async function voteTicket(voter, decisionId, nullifier, expiresAt) {
@@ -204,7 +205,7 @@ async function voteTicket(voter, decisionId, nullifier, expiresAt) {
   const nonce = (await api.query.coaliLedger.certifiedVoteTicketNonces(voter.address)).toNumber();
   const mldsa = pq[alice.address];
   const payload = api.registry
-    .createType("(Bytes, [u8;8], Hash, [u8;16], AccountId, [u8;32], u8, bool, bool, u32, u64, [u8;32])", [
+    .createType("(Bytes, [u8;8], Hash, [u8;16], AccountId, [u8;32], u8, bool, bool, u32, u32, u64, [u8;32])", [
       u8aToHex(stringToU8a("zooz/ticket/vote/v2-hybrid")),
       CHAIN_TAG,
       api.genesisHash,
@@ -214,6 +215,7 @@ async function voteTicket(voter, decisionId, nullifier, expiresAt) {
       3,
       true,
       false,
+      1,
       nonce,
       expiresAt,
       blake2AsU8a(mldsa.publicKey),
@@ -225,6 +227,7 @@ async function voteTicket(voter, decisionId, nullifier, expiresAt) {
     over18: true,
     attester: alice.address,
     countsAsNational: false,
+    gatewayId: 1,
     nonce,
     expiresAt,
     signature: userProofHybrid(alice.sign(payload), mldsa.publicKey, mldsaSign(payload, mldsa.secretKey)),
@@ -302,8 +305,9 @@ report.migration = {
   attestArgs: api.tx.identity.attestKyc.meta.args.map((a) => a.name.toString()),
   codeHash: blake2AsHex((await api.rpc.state.getStorage("0x3a636f6465")).unwrap(), 256),
   sampleVoteCount: (await api.query.coaliLedger.voteCount(sampleDecision)).toNumber(),
-  sampleUncertified: (await api.query.coaliLedger.uncertifiedVoteCount(sampleDecision)).toNumber(),
-  sampleCertified: (await api.query.coaliLedger.certifiedVoteCount(sampleDecision)).toNumber(),
+  sampleThreeV: api.query.coaliLedger.threeVVoteCount
+    ? (await api.query.coaliLedger.threeVVoteCount(sampleDecision)).toNumber()
+    : 0,
   votes: await voteTotals(report.before.decisionIds),
   trustCounts: await trustTotals(),
 };
@@ -314,10 +318,7 @@ if (report.migration.categories !== 36) throw new Error(`catalog inserted during
 if (report.migration.codeHash !== EXPECTED_HASH) throw new Error(`:code ${report.migration.codeHash}`);
 if (report.migration.decisions !== report.before.decisions) throw new Error(`migration decisions ${report.migration.decisions}`);
 if (report.migration.trusts !== 34) throw new Error(`migration trusts ${report.migration.trusts}`);
-if (report.migration.sampleCertified !== 0) throw new Error("certified count not empty after migration");
-if (report.migration.sampleUncertified !== report.migration.sampleVoteCount) {
-  throw new Error("existing votes did not enter the uncertified count");
-}
+if (report.migration.sampleThreeV !== 0) throw new Error("3 V count not empty after migration");
 if (report.migration.votes.voteCount !== report.before.votes.voteCount) throw new Error(`migration voteCount ${report.migration.votes.voteCount}`);
 if (report.migration.votes.uncertified !== report.before.votes.voteCount) throw new Error(`migration uncertified votes ${report.migration.votes.uncertified}`);
 if (report.migration.votes.certified !== 0) throw new Error(`migration certified votes ${report.migration.votes.certified}`);
@@ -372,6 +373,21 @@ if (!(await api.query.coaliLedger.attesters(charlie.address)).isSome) {
 }
 if (!(await api.query.proofOfTrust.identityAttesters(alice.address)).isSome) {
   await apply(api.tx.sudo.sudo(api.tx.proofOfTrust.addIdentityAttester(alice.address)), alice, "addIdentityAttester");
+}
+if (api.tx.identity?.approveKycGateway && (await api.query.identity.kycGateways(1)).isNone) {
+  await apply(
+    api.tx.sudo.sudo(api.tx.identity.approveKycGateway(1, alice.address, "ZOOZ", 1)),
+    alice,
+    "approveKycGateway",
+  );
+}
+if (api.tx.identity?.certifyAppPersonSign) {
+  const now = await chainNow();
+  await apply(
+    api.tx.sudo.sudo(api.tx.identity.certifyAppPersonSign(bob.address, "fork-217", now, now)),
+    alice,
+    "certify bob person-sign",
+  );
 }
 await apply(api.tx.coaliLedger.setElectorate(bob.address, 1000), alice, "electorate bob");
 await apply(api.tx.coaliLedger.setElectorate(charlie.address, 1000), alice, "electorate charlie");
@@ -440,8 +456,9 @@ async function replay(label, attester, decisionUuid, category) {
     decision: id,
     category,
     voteCount: (await api.query.coaliLedger.voteCount(id)).toNumber(),
-    uncertifiedVotes: (await api.query.coaliLedger.uncertifiedVoteCount(id)).toNumber(),
-    certifiedVotes: (await api.query.coaliLedger.certifiedVoteCount(id)).toNumber(),
+    threeVVotes: api.query.coaliLedger.threeVVoteCount
+      ? (await api.query.coaliLedger.threeVVoteCount(id)).toNumber()
+      : 0,
     endDateLocked: locked.error === "coaliLedger.EndDateLocked",
     trustRecorded: (await api.query.coaliLedger.trustEdges(truster.address, trusted.address, category)).isSome,
     uncertifiedTrusts: (await api.query.coaliLedger.uncertifiedCategoryUse(category)).toNumber(),
@@ -531,13 +548,12 @@ const refused = await apply(
 );
 report.certified = {
   decision: certDecision,
-  certifiedVotes: (await api.query.coaliLedger.certifiedVoteCount(certDecision)).toNumber(),
-  uncertifiedVotes: (await api.query.coaliLedger.uncertifiedVoteCount(certDecision)).toNumber(),
+  threeVVotes: (await api.query.coaliLedger.threeVVoteCount(certDecision)).toNumber(),
   voteCount: (await api.query.coaliLedger.voteCount(certDecision)).toNumber(),
   secondRefused: refused.error,
 };
-if (report.certified.certifiedVotes !== 1) throw new Error("certified count");
-if (report.certified.uncertifiedVotes !== 0) throw new Error("certified vote leaked into uncertified");
+if (report.certified.voteCount !== 1) throw new Error("certified vote count");
+if (report.certified.threeVVotes !== 1) throw new Error("certified vote did not enter the 3 V count");
 if (report.certified.secondRefused !== "coaliLedger.NullifierUsed") throw new Error("second vote not refused");
 
 const expiredVoter = keyring.addFromUri("//fork217//expired");
@@ -567,12 +583,12 @@ const expired = await apply(
 );
 report.expiredTicket = {
   refused: expired.error,
-  certifiedVotes: (await api.query.coaliLedger.certifiedVoteCount(certDecision)).toNumber(),
+  voteCount: (await api.query.coaliLedger.voteCount(certDecision)).toNumber(),
 };
 if (report.expiredTicket.refused !== "coaliLedger.BadTicketExpiry") {
   throw new Error(`expired ticket not refused: ${report.expiredTicket.refused}`);
 }
-if (report.expiredTicket.certifiedVotes !== 1) throw new Error("expired ticket changed the certified count");
+if (report.expiredTicket.voteCount !== 1) throw new Error("expired ticket changed the vote count");
 
 const cautionAttester = keyring.addFromUri("//fork217//caution-attester");
 await provider.send("dev_setStorage", [{
@@ -590,8 +606,9 @@ const reservedAfterRegister = await reservedOf(dave);
 if (reservedAfterRegister !== DEPOSIT) {
   throw new Error(`caution not held after register: reserved ${reservedAfterRegister}`);
 }
+const cautionConsent = await consent(cautionAppId, dave, cautionAttester);
 await apply(
-  api.tx.identity.setAppAttester(cautionAppId, cautionAttester.address, consent(cautionAppId, dave, cautionAttester)),
+  api.tx.identity.setAppAttester(cautionAppId, cautionAttester.address, cautionConsent.expiresAt, cautionConsent.signature),
   dave,
   "bind caution attester",
 );
@@ -645,8 +662,9 @@ const kycExpiresAt = (await chainNow()) + 86_400_000;
 for (let i = 0; i < 8; i++) {
   await apply(api.tx.identity.registerApp(`Open${i}`), spamOwners[i], `register open ${i}`);
   const appId = (await api.query.identity.nextAppId()).toNumber() - 1;
+  const spamConsent = await consent(appId, spamOwners[i], spamAttesters[i]);
   await apply(
-    api.tx.identity.setAppAttester(appId, spamAttesters[i].address, consent(appId, spamOwners[i], spamAttesters[i])),
+    api.tx.identity.setAppAttester(appId, spamAttesters[i].address, spamConsent.expiresAt, spamConsent.signature),
     spamOwners[i],
     `bind open ${i}`,
   );
@@ -658,8 +676,9 @@ for (let i = 0; i < 8; i++) {
 }
 await apply(api.tx.identity.registerApp("Open9"), ninthOwner, "register open 9");
 const ninthAppId = (await api.query.identity.nextAppId()).toNumber() - 1;
+const ninthConsent = await consent(ninthAppId, ninthOwner, ninthAttester);
 await apply(
-  api.tx.identity.setAppAttester(ninthAppId, ninthAttester.address, consent(ninthAppId, ninthOwner, ninthAttester)),
+  api.tx.identity.setAppAttester(ninthAppId, ninthAttester.address, ninthConsent.expiresAt, ninthConsent.signature),
   ninthOwner,
   "bind open 9",
 );

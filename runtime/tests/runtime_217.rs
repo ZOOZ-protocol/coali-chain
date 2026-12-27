@@ -14,7 +14,7 @@ use frame_support::{
 	BoundedVec,
 };
 use pallet_coali_ledger::{
-	CertifiedVoteCount, CertifiedVoteTicket, DecisionId, TrustAction, UncertifiedVoteCount, UserProof,
+	CertifiedVoteTicket, DecisionId, ThreeVVoteCount, TrustAction, UncertifiedVoteCount, UserProof,
 	VoteCount, VoteKind, VoteNullifiers, CATALOG_POSITIONS, DEFAULT_CATEGORIES,
 };
 use sp_core::{sr25519, Pair};
@@ -74,6 +74,20 @@ fn ext() -> sp_io::TestExternalities {
 			attester(),
 			1_000
 		));
+		assert_ok!(Identity::approve_kyc_gateway(
+			RuntimeOrigin::root(),
+			1,
+			attester(),
+			b"ZOOZ".to_vec().try_into().unwrap(),
+			1
+		));
+		assert_ok!(Identity::certify_app_person_sign(
+			RuntimeOrigin::root(),
+			attester(),
+			b"1.0".to_vec().try_into().unwrap(),
+			START_MS,
+			START_MS
+		));
 	});
 	ext
 }
@@ -111,6 +125,7 @@ fn signed_ticket(
 		over_18: true,
 		attester: attester(),
 		counts_as_national: false,
+		gateway_id: 1,
 		nonce: 0,
 		expires_at: START_MS + 3_600_000,
 		signature: UserProof::Classic(MultiSignature::Sr25519(issuer.sign(&[0u8; 1]))),
@@ -165,12 +180,12 @@ fn t01_runtime_is_217_and_migrations_from_213_layout_run() {
 		pallet_coali_ledger::migrations::MigrateV2ToV3::<Runtime>::on_runtime_upgrade();
 		pallet_coali_ledger::migrations::MigrateV3ToV4::<Runtime>::on_runtime_upgrade();
 		pallet_coali_ledger::migrations::MigrateV4ToV5::<Runtime>::on_runtime_upgrade();
+		pallet_coali_ledger::migrations::MigrateV5ToV6::<Runtime>::on_runtime_upgrade();
 
-		assert_eq!(pallet_coali_ledger::Pallet::<Runtime>::on_chain_storage_version(), 5);
+		assert_eq!(pallet_coali_ledger::Pallet::<Runtime>::on_chain_storage_version(), 6);
 		assert!(pallet_coali_ledger::Votes::<Runtime>::contains_key(D1, &voter));
 		assert_eq!(VoteCount::<Runtime>::get(D1), 1);
-		assert_eq!(UncertifiedVoteCount::<Runtime>::get(D1), 1);
-		assert_eq!(CertifiedVoteCount::<Runtime>::get(D1), 0);
+		assert_eq!(ThreeVVoteCount::<Runtime>::get(D1), 0);
 	});
 }
 
@@ -285,8 +300,8 @@ fn t05_existing_decisions_votes_and_trusts_survive_as_uncertified() {
 		assert!(pallet_coali_ledger::TrustEdges::<Runtime>::contains_key((
 			truster, trusted, 21
 		)));
-		assert_eq!(UncertifiedVoteCount::<Runtime>::get(D1), 1);
-		assert_eq!(CertifiedVoteCount::<Runtime>::get(D1), 0);
+		pallet_coali_ledger::migrations::MigrateV5ToV6::<Runtime>::on_runtime_upgrade();
+		assert_eq!(ThreeVVoteCount::<Runtime>::get(D1), 0);
 		assert_eq!(pallet_coali_ledger::UncertifiedCategoryUse::<Runtime>::get(21), 1);
 		assert_eq!(pallet_coali_ledger::CertifiedCategoryUse::<Runtime>::get(21), 0);
 	});
@@ -307,8 +322,7 @@ fn t06_certified_ticket_then_second_vote_same_nullifier_refused() {
 			sig,
 			ticket
 		));
-		assert_eq!(CertifiedVoteCount::<Runtime>::get(D1), 1);
-		assert_eq!(UncertifiedVoteCount::<Runtime>::get(D1), 0);
+		assert_eq!(ThreeVVoteCount::<Runtime>::get(D1), 1);
 		assert!(VoteNullifiers::<Runtime>::contains_key(D1, [9; 32]));
 
 		let (other, sig2) = signed_vote("cert-b", [8; 32]);
@@ -342,8 +356,7 @@ fn t07_uncertified_vote_is_counted_as_written() {
 			sig
 		));
 		assert_eq!(VoteCount::<Runtime>::get(D1), 1);
-		assert_eq!(UncertifiedVoteCount::<Runtime>::get(D1), 1);
-		assert_eq!(CertifiedVoteCount::<Runtime>::get(D1), 0);
+		assert_eq!(ThreeVVoteCount::<Runtime>::get(D1), 0);
 	});
 }
 
@@ -389,8 +402,7 @@ fn t09_two_counts_are_readable_side_by_side() {
 			sig,
 			ticket
 		));
-		assert_eq!(CertifiedVoteCount::<Runtime>::get(D1), 1);
-		assert_eq!(UncertifiedVoteCount::<Runtime>::get(D1), 1);
+		assert_eq!(ThreeVVoteCount::<Runtime>::get(D1), 1);
 		assert_eq!(VoteCount::<Runtime>::get(D1), 2);
 	});
 }
@@ -497,13 +509,17 @@ fn t12_open_app_cannot_block_certified_kyc() {
 				1_000 * UNIT,
 			);
 			assert_ok!(Identity::register_app(RuntimeOrigin::signed(owner.clone()), company.clone()));
+			let expires_at = START_MS + 3_600_000;
 			let consent = MultiSignature::Sr25519(attester_pair.sign(
-				&pallet_identity::Pallet::<Runtime>::attester_consent_payload(i, &owner),
+				&pallet_identity::Pallet::<Runtime>::attester_consent_payload(
+					i, &owner, &spam, expires_at,
+				),
 			));
 			assert_ok!(Identity::set_app_attester(
 				RuntimeOrigin::signed(owner),
 				i,
 				spam.clone(),
+				expires_at,
 				consent
 			));
 			assert_ok!(Identity::attest_kyc(
@@ -524,10 +540,17 @@ fn t12_open_app_cannot_block_certified_kyc() {
 			1_000 * UNIT,
 		);
 		assert_ok!(Identity::register_app(RuntimeOrigin::signed(owner.clone()), company));
+		let expires_at = START_MS + 3_600_000;
 		let consent = MultiSignature::Sr25519(attester_pair.sign(
-			&pallet_identity::Pallet::<Runtime>::attester_consent_payload(8, &owner),
+			&pallet_identity::Pallet::<Runtime>::attester_consent_payload(8, &owner, &spam, expires_at),
 		));
-		assert_ok!(Identity::set_app_attester(RuntimeOrigin::signed(owner), 8, spam.clone(), consent));
+		assert_ok!(Identity::set_app_attester(
+			RuntimeOrigin::signed(owner),
+			8,
+			spam.clone(),
+			expires_at,
+			consent
+		));
 		assert_noop!(
 			Identity::attest_kyc(RuntimeOrigin::signed(spam), kyc(), 1, true, EXPIRY_MS),
 			pallet_identity::Error::<Runtime>::TooManyUncertifiedAttestations
@@ -625,5 +648,64 @@ fn proxy_cannot_bypass_pq_for_a_registered_account_or_required_attester() {
 			)
 			.unwrap_err();
 		assert_eq!(err, InvalidTransaction::BadProof.into());
+	});
+}
+
+fn pq_refused(call: RuntimeCall) {
+	let check = pallet_pq_keys::CheckPqSignature::<Runtime>::new();
+	let info = call.get_dispatch_info();
+	let implication = TxBaseImplication(&call);
+	let err = check
+		.validate(
+			RuntimeOrigin::signed(named("bob")),
+			&call,
+			&info,
+			call.encoded_size(),
+			(),
+			&implication,
+			TransactionSource::External,
+		)
+		.unwrap_err();
+	assert_eq!(err, InvalidTransaction::BadProof.into());
+}
+
+fn proxy_of(inner: RuntimeCall) -> RuntimeCall {
+	RuntimeCall::Proxy(pallet_proxy::Call::proxy {
+		real: named("alice").into(),
+		force_proxy_type: None,
+		call: Box::new(inner),
+	})
+}
+
+#[test]
+fn attack_nested_proxy_cannot_bypass_pq() {
+	ext().execute_with(|| {
+		let pk = pallet_pq_keys::MlDsa65Public::try_from(vec![
+			1u8;
+			pallet_pq_keys::ML_DSA_65_PK_LEN
+		])
+		.expect("pk length");
+		pallet_pq_keys::AccountPqKeys::<Runtime>::insert(named("alice"), pk);
+		let remark = RuntimeCall::System(frame_system::Call::remark { remark: b"x".to_vec() });
+
+		pq_refused(proxy_of(remark.clone()));
+		pq_refused(RuntimeCall::Utility(pallet_utility::Call::batch {
+			calls: vec![proxy_of(remark.clone())],
+		}));
+		pq_refused(RuntimeCall::Utility(pallet_utility::Call::batch_all {
+			calls: vec![proxy_of(remark.clone())],
+		}));
+		pq_refused(RuntimeCall::Utility(pallet_utility::Call::force_batch {
+			calls: vec![proxy_of(remark.clone())],
+		}));
+		pq_refused(proxy_of(RuntimeCall::Utility(pallet_utility::Call::batch {
+			calls: vec![remark.clone()],
+		})));
+		pq_refused(RuntimeCall::Utility(pallet_utility::Call::batch_all {
+			calls: vec![RuntimeCall::Utility(pallet_utility::Call::force_batch {
+				calls: vec![proxy_of(remark.clone())],
+			})],
+		}));
+		pq_refused(proxy_of(proxy_of(remark)));
 	});
 }

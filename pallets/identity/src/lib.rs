@@ -23,7 +23,10 @@ use scale_info::TypeInfo;
 use sp_runtime::traits::{IdentifyAccount, Verify};
 
 /// Domain separator for the attester consent signature on `set_app_attester`.
-pub const ATTESTER_CONSENT_CONTEXT: &[u8] = b"zooz/identity/attester/v1";
+/// v2 adds the attester nonce and an expiry so a released consent cannot be reused.
+pub const ATTESTER_CONSENT_CONTEXT: &[u8] = b"zooz/identity/attester/v2";
+/// Longest consent lifetime from chain time.
+pub const ATTESTER_CONSENT_TTL_MS: u64 = 86_400_000;
 
 #[derive(
 	Clone, Copy, PartialEq, Eq, Debug, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen,
@@ -74,6 +77,31 @@ pub struct KycRecord<AccountId> {
 	pub app_id: Option<u32>,
 }
 
+/// Anti-duplicate declaration of an approved KYC gateway.
+pub const ANTI_DUP_NONE: u8 = 0;
+pub const ANTI_DUP_ZOOZ: u8 = 1;
+pub const ANTI_DUP_INDEPENDENT: u8 = 2;
+
+/// Approved KYC gateway. Id `0` is reserved: no gateway.
+#[derive(Clone, PartialEq, Eq, Debug, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen)]
+#[scale_info(skip_type_params(MaxNameLen))]
+pub struct KycGateway<AccountId, MaxNameLen: Get<u32>> {
+	pub id: u32,
+	pub key: AccountId,
+	pub name: BoundedVec<u8, MaxNameLen>,
+	pub anti_duplicate: u8,
+	pub approved: bool,
+}
+
+/// ZOOZ person-sign certification of one app version.
+#[derive(Clone, PartialEq, Eq, Debug, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen)]
+#[scale_info(skip_type_params(MaxVersionLen))]
+pub struct AppPersonSignCert<MaxVersionLen: Get<u32>> {
+	pub version: BoundedVec<u8, MaxVersionLen>,
+	pub version_date: u64,
+	pub verified_at: u64,
+}
+
 #[frame_support::pallet]
 pub mod pallet {
 	use super::*;
@@ -115,6 +143,10 @@ pub mod pallet {
 		/// Initial `register_app` deposit. The live amount is [`AppDepositAmount`].
 		#[pallet::constant]
 		type AppDeposit: Get<<Self::Currency as Inspect<Self::AccountId>>::Balance>;
+		#[pallet::constant]
+		type MaxGatewayNameLen: Get<u32>;
+		#[pallet::constant]
+		type MaxAppVersionLen: Get<u32>;
 	}
 
 	/// Balance held by `register_app`.
@@ -169,6 +201,37 @@ pub mod pallet {
 	pub type NextAttestationId<T: Config> =
 		StorageMap<_, Blake2_128Concat, T::AccountId, u32, ValueQuery>;
 
+	/// Next consent nonce for one attester. Incremented on every successful bind
+	/// and on `release_app_attester`, so an old signature cannot be reused.
+	#[pallet::storage]
+	pub type AttesterConsentNonce<T: Config> =
+		StorageMap<_, Blake2_128Concat, T::AccountId, u32, ValueQuery>;
+
+	/// Approved KYC gateways. Id `0` is never stored.
+	#[pallet::storage]
+	pub type KycGateways<T: Config> = StorageMap<
+		_,
+		Twox64Concat,
+		u32,
+		KycGateway<T::AccountId, T::MaxGatewayNameLen>,
+		OptionQuery,
+	>;
+
+	/// Current signing key of an approved gateway -> gateway id.
+	#[pallet::storage]
+	pub type GatewayOfKey<T: Config> =
+		StorageMap<_, Blake2_128Concat, T::AccountId, u32, OptionQuery>;
+
+	/// Person-sign certification of a ledger attester, tied to one app version.
+	#[pallet::storage]
+	pub type AppPersonSignCerts<T: Config> = StorageMap<
+		_,
+		Blake2_128Concat,
+		T::AccountId,
+		AppPersonSignCert<T::MaxAppVersionLen>,
+		OptionQuery,
+	>;
+
 	#[pallet::event]
 	#[pallet::generate_deposit(pub(super) fn deposit_event)]
 	pub enum Event<T: Config> {
@@ -199,6 +262,15 @@ pub mod pallet {
 		KycErased { kyc_address: T::AccountId },
 		KycExpired { kyc_address: T::AccountId, attestation_id: u32 },
 		KycPurged { kyc_address: T::AccountId, attestation_id: u32, attester: T::AccountId },
+		KycGatewayApproved { id: u32, key: T::AccountId, anti_duplicate: u8 },
+		KycGatewayKeySet { id: u32, key: T::AccountId },
+		KycGatewayWithdrawn { id: u32 },
+		AppPersonSignCertified {
+			attester: T::AccountId,
+			version_date: u64,
+			verified_at: u64,
+		},
+		AppPersonSignWithdrawn { attester: T::AccountId },
 	}
 
 	#[pallet::error]
@@ -220,6 +292,14 @@ pub mod pallet {
 		FoundationAttester,
 		UnknownAttester,
 		NothingToPurge,
+		ConsentExpired,
+		BadGatewayId,
+		BadGatewayName,
+		BadAntiDuplicate,
+		GatewayExists,
+		UnknownGateway,
+		GatewayKeyTaken,
+		BadAppVersion,
 	}
 
 	const BASE: u64 = 20_000_000;
@@ -265,6 +345,7 @@ pub mod pallet {
 			origin: OriginFor<T>,
 			app_id: u32,
 			attester: T::AccountId,
+			expires_at: u64,
 			attester_signature: T::Signature,
 		) -> DispatchResult {
 			let who = ensure_signed(origin)?;
@@ -272,7 +353,13 @@ pub mod pallet {
 				!T::IsIdentityAttester::contains(&attester),
 				Error::<T>::FoundationAttester
 			);
-			let payload = Self::attester_consent_payload(app_id, &who);
+			let now = Self::now();
+			ensure!(expires_at > now, Error::<T>::ConsentExpired);
+			ensure!(
+				expires_at <= now.saturating_add(ATTESTER_CONSENT_TTL_MS),
+				Error::<T>::ConsentExpired
+			);
+			let payload = Self::attester_consent_payload(app_id, &who, &attester, expires_at);
 			ensure!(
 				attester_signature.verify(&payload[..], &attester),
 				Error::<T>::BadAttesterSignature
@@ -297,6 +384,7 @@ pub mod pallet {
 				}
 				Ok::<_, DispatchError>(())
 			})?;
+			AttesterConsentNonce::<T>::mutate(&attester, |n| *n = n.saturating_add(1));
 			Self::deposit_event(Event::AppAttesterSet { app_id, attester });
 			if dropped_approval {
 				Self::deposit_event(Event::AppIdentityAttesterApprovalSet { app_id, approved: false });
@@ -414,7 +502,9 @@ pub mod pallet {
 		}
 
 		/// The attester who wrote the attestation may revoke it, including after
-		/// the app is suspended.
+		/// the app is suspended. After a key rotation, the attester now in place
+		/// for the same app, or the current foundation gateway, may revoke the
+		/// record written by the replaced key.
 		#[pallet::call_index(6)]
 		#[pallet::weight(Weight::from_parts(BASE * 2, 3_000).saturating_add(T::DbWeight::get().reads_writes(3, 2)))]
 		pub fn revoke_kyc(
@@ -425,7 +515,7 @@ pub mod pallet {
 			let attester = ensure_signed(origin)?;
 			ensure!(Self::attester_may_revoke(&attester), Error::<T>::NotAttester);
 			let record = Self::find_record(&kyc_address, attestation_id)?;
-			ensure!(record.attester == attester, Error::<T>::NotKycAttester);
+			ensure!(Self::may_revoke_record(&attester, &record), Error::<T>::NotKycAttester);
 			Self::remove_attestation(&kyc_address, attestation_id);
 			Self::deposit_event(Event::KycRevoked { kyc_address, attestation_id, attester });
 			Ok(())
@@ -478,23 +568,18 @@ pub mod pallet {
 			Ok(())
 		}
 
-		/// The owner closes the app. The registration deposit is returned unless the
-		/// app is suspended. Certification does not return the deposit.
+		/// The owner closes the app. A suspended app cannot close: its caution stays
+		/// held on the still-open record. Certification does not return the deposit.
+		/// KYC written by this app stay on chain, occupy no slot, and can be purged.
 		#[pallet::call_index(10)]
 		#[pallet::weight(Weight::from_parts(BASE, 2_000).saturating_add(T::DbWeight::get().reads_writes(2, 3)))]
 		pub fn close_app(origin: OriginFor<T>, app_id: u32) -> DispatchResult {
 			let who = ensure_signed(origin)?;
 			let app = Apps::<T>::get(app_id).ok_or(Error::<T>::UnknownApp)?;
 			ensure!(app.owner == who, Error::<T>::NotAppOwner);
+			ensure!(app.status != AppStatus::Suspended, Error::<T>::AppSuspended);
 			if app.deposit_held {
-				if app.status == AppStatus::Suspended {
-					Self::deposit_event(Event::AppDepositKept {
-						app_id,
-						owner: app.owner.clone(),
-					});
-				} else {
-					Self::release_deposit(app_id, &app)?;
-				}
+				Self::release_deposit(app_id, &app)?;
 			}
 			if let Some(attester) = app.attester {
 				AppOfAttester::<T>::remove(&attester);
@@ -517,11 +602,13 @@ pub mod pallet {
 					}
 				}
 			});
+			AttesterConsentNonce::<T>::mutate(&attester, |n| *n = n.saturating_add(1));
 			Self::deposit_event(Event::AppAttesterReleased { app_id, attester });
 			Ok(())
 		}
 
-		/// Foundation removes every KYC on `kyc_address` written by a suspended app.
+		/// Foundation removes every KYC on `kyc_address` written by a suspended
+		/// or closed app.
 		#[pallet::call_index(12)]
 		#[pallet::weight(Weight::from_parts(BASE * 2, 3_000).saturating_add(T::DbWeight::get().reads_writes(2, 2)))]
 		pub fn purge_suspended_kyc(
@@ -532,7 +619,7 @@ pub mod pallet {
 			let mut purged = alloc::vec::Vec::new();
 			KycAttestations::<T>::mutate(&kyc_address, |list| {
 				list.retain(|record| {
-					if Self::record_from_suspended_app(record) {
+					if Self::record_inactive(record) {
 						purged.push((record.attestation_id, record.attester.clone()));
 						false
 					} else {
@@ -560,6 +647,102 @@ pub mod pallet {
 			Self::deposit_event(Event::AppDepositSet { amount });
 			Ok(())
 		}
+
+		/// Foundation approves a KYC gateway and stores its public name on chain.
+		/// Id `0` is reserved. The ZOOZ key is never published to another gateway.
+		#[pallet::call_index(14)]
+		#[pallet::weight(Weight::from_parts(BASE, 2_000).saturating_add(T::DbWeight::get().reads_writes(2, 2)))]
+		pub fn approve_kyc_gateway(
+			origin: OriginFor<T>,
+			id: u32,
+			key: T::AccountId,
+			name: BoundedVec<u8, T::MaxGatewayNameLen>,
+			anti_duplicate: u8,
+		) -> DispatchResult {
+			T::AdminOrigin::ensure_origin(origin)?;
+			ensure!(id != 0, Error::<T>::BadGatewayId);
+			ensure!(!name.is_empty(), Error::<T>::BadGatewayName);
+			ensure!(anti_duplicate <= ANTI_DUP_INDEPENDENT, Error::<T>::BadAntiDuplicate);
+			ensure!(!KycGateways::<T>::contains_key(id), Error::<T>::GatewayExists);
+			ensure!(!GatewayOfKey::<T>::contains_key(&key), Error::<T>::GatewayKeyTaken);
+			GatewayOfKey::<T>::insert(&key, id);
+			KycGateways::<T>::insert(
+				id,
+				KycGateway { id, key: key.clone(), name, anti_duplicate, approved: true },
+			);
+			Self::deposit_event(Event::KycGatewayApproved { id, key, anti_duplicate });
+			Ok(())
+		}
+
+		/// Foundation rotates a gateway signing key. The previous key stops issuing tickets.
+		#[pallet::call_index(15)]
+		#[pallet::weight(Weight::from_parts(BASE, 2_000).saturating_add(T::DbWeight::get().reads_writes(2, 3)))]
+		pub fn set_kyc_gateway_key(
+			origin: OriginFor<T>,
+			id: u32,
+			key: T::AccountId,
+		) -> DispatchResult {
+			T::AdminOrigin::ensure_origin(origin)?;
+			let mut gateway = KycGateways::<T>::get(id).ok_or(Error::<T>::UnknownGateway)?;
+			ensure!(gateway.approved, Error::<T>::UnknownGateway);
+			if gateway.key != key {
+				ensure!(!GatewayOfKey::<T>::contains_key(&key), Error::<T>::GatewayKeyTaken);
+				GatewayOfKey::<T>::remove(&gateway.key);
+				GatewayOfKey::<T>::insert(&key, id);
+				gateway.key = key.clone();
+				KycGateways::<T>::insert(id, gateway);
+			}
+			Self::deposit_event(Event::KycGatewayKeySet { id, key });
+			Ok(())
+		}
+
+		/// Foundation withdraws a gateway. Its later tickets are refused.
+		#[pallet::call_index(16)]
+		#[pallet::weight(Weight::from_parts(BASE, 2_000).saturating_add(T::DbWeight::get().reads_writes(1, 2)))]
+		pub fn withdraw_kyc_gateway(origin: OriginFor<T>, id: u32) -> DispatchResult {
+			T::AdminOrigin::ensure_origin(origin)?;
+			let mut gateway = KycGateways::<T>::get(id).ok_or(Error::<T>::UnknownGateway)?;
+			ensure!(gateway.approved, Error::<T>::UnknownGateway);
+			gateway.approved = false;
+			GatewayOfKey::<T>::remove(&gateway.key);
+			KycGateways::<T>::insert(id, gateway);
+			Self::deposit_event(Event::KycGatewayWithdrawn { id });
+			Ok(())
+		}
+
+		/// Foundation certifies that ZOOZ read this app version and that the app
+		/// never keeps the user's private key.
+		#[pallet::call_index(17)]
+		#[pallet::weight(Weight::from_parts(BASE, 2_000).saturating_add(T::DbWeight::get().writes(1)))]
+		pub fn certify_app_person_sign(
+			origin: OriginFor<T>,
+			attester: T::AccountId,
+			version: BoundedVec<u8, T::MaxAppVersionLen>,
+			version_date: u64,
+			verified_at: u64,
+		) -> DispatchResult {
+			T::AdminOrigin::ensure_origin(origin)?;
+			ensure!(!version.is_empty(), Error::<T>::BadAppVersion);
+			AppPersonSignCerts::<T>::insert(
+				&attester,
+				AppPersonSignCert { version, version_date, verified_at },
+			);
+			Self::deposit_event(Event::AppPersonSignCertified { attester, version_date, verified_at });
+			Ok(())
+		}
+
+		/// Foundation withdraws the person-sign certification. The third V turns grey.
+		#[pallet::call_index(18)]
+		#[pallet::weight(Weight::from_parts(BASE, 1_000).saturating_add(T::DbWeight::get().writes(1)))]
+		pub fn withdraw_app_person_sign(
+			origin: OriginFor<T>,
+			attester: T::AccountId,
+		) -> DispatchResult {
+			T::AdminOrigin::ensure_origin(origin)?;
+			AppPersonSignCerts::<T>::remove(&attester);
+			Self::deposit_event(Event::AppPersonSignWithdrawn { attester });
+			Ok(())
+		}
 	}
 
 	impl<T: Config> Pallet<T> {
@@ -568,12 +751,22 @@ pub mod pallet {
 		}
 
 		/// SCALE payload the attester signs to accept `set_app_attester`.
-		pub fn attester_consent_payload(app_id: u32, owner: &T::AccountId) -> alloc::vec::Vec<u8> {
-			(ATTESTER_CONSENT_CONTEXT, T::ChainTag::get(), app_id, owner).encode()
+		/// Includes the current consent nonce and the expiry chosen by the attester.
+		pub fn attester_consent_payload(
+			app_id: u32,
+			owner: &T::AccountId,
+			attester: &T::AccountId,
+			expires_at: u64,
+		) -> alloc::vec::Vec<u8> {
+			let nonce = AttesterConsentNonce::<T>::get(attester);
+			(ATTESTER_CONSENT_CONTEXT, T::ChainTag::get(), app_id, owner, nonce, expires_at).encode()
 		}
 
 		/// Non-expired attestations, with `certified_zooz` recomputed from the live app state.
-		/// A suspended or unapproved app reads as uncertified.
+		/// A KYC is certified only if it was written certified, the app is still certified,
+		/// and the attester on the record is still the attester in place. A suspended,
+		/// unapproved, or closed app reads as uncertified. Closed-app KYC stay listed
+		/// until purged, but they occupy no slot.
 		pub fn active_attestations(
 			kyc_address: &T::AccountId,
 		) -> BoundedVec<KycRecord<T::AccountId>, T::MaxAttestationsPerAddress> {
@@ -589,8 +782,30 @@ pub mod pallet {
 		}
 
 		/// `Ok(true)` = certified ZOOZ attester. `Ok(false)` = written, uncertified.
+		/// Approved gateway for this signing key, if any.
+		pub fn approved_gateway_of(attester: &T::AccountId) -> Option<u32> {
+			let id = GatewayOfKey::<T>::get(attester)?;
+			let gateway = KycGateways::<T>::get(id)?;
+			if gateway.approved && gateway.key == *attester {
+				Some(id)
+			} else {
+				None
+			}
+		}
+
+		pub fn gateway(id: u32) -> Option<KycGateway<T::AccountId, T::MaxGatewayNameLen>> {
+			KycGateways::<T>::get(id)
+		}
+
+		pub fn person_sign_cert(
+			attester: &T::AccountId,
+		) -> Option<AppPersonSignCert<T::MaxAppVersionLen>> {
+			AppPersonSignCerts::<T>::get(attester)
+		}
+
 		fn attester_certified(attester: &T::AccountId) -> Result<bool, Error<T>> {
-			if T::IsIdentityAttester::contains(attester) {
+			if T::IsIdentityAttester::contains(attester) || Self::approved_gateway_of(attester).is_some()
+			{
 				return Ok(true);
 			}
 			let app_id = AppOfAttester::<T>::get(attester).ok_or(Error::<T>::NotAttester)?;
@@ -600,11 +815,18 @@ pub mod pallet {
 		}
 
 		fn attester_may_revoke(attester: &T::AccountId) -> bool {
-			T::IsIdentityAttester::contains(attester) || AppOfAttester::<T>::contains_key(attester)
+			T::IsIdentityAttester::contains(attester)
+				|| Self::approved_gateway_of(attester).is_some()
+				|| AppOfAttester::<T>::contains_key(attester)
 		}
 
 		fn live_certified(record: &KycRecord<T::AccountId>) -> bool {
-			if T::IsIdentityAttester::contains(&record.attester) {
+			if !record.certified_zooz {
+				return false;
+			}
+			if T::IsIdentityAttester::contains(&record.attester)
+				|| Self::approved_gateway_of(&record.attester).is_some()
+			{
 				return true;
 			}
 			let Some(app_id) = record.app_id.or_else(|| AppOfAttester::<T>::get(&record.attester))
@@ -614,19 +836,41 @@ pub mod pallet {
 			let Some(app) = Apps::<T>::get(app_id) else {
 				return false;
 			};
-			app.status == AppStatus::Approved && app.identity_attester_approved
+			app.status == AppStatus::Approved
+				&& app.identity_attester_approved
+				&& app.attester.as_ref() == Some(&record.attester)
 		}
 
-		fn record_from_suspended_app(record: &KycRecord<T::AccountId>) -> bool {
+		fn may_revoke_record(attester: &T::AccountId, record: &KycRecord<T::AccountId>) -> bool {
+			if record.attester == *attester {
+				return true;
+			}
+			if record.app_id.is_none()
+				&& T::IsIdentityAttester::contains(attester)
+				&& !T::IsIdentityAttester::contains(&record.attester)
+			{
+				return true;
+			}
+			match (record.app_id, AppOfAttester::<T>::get(attester)) {
+				(Some(written), Some(current)) => written == current,
+				_ => false,
+			}
+		}
+
+		/// Suspended app, or app row already gone after `close_app`.
+		fn record_inactive(record: &KycRecord<T::AccountId>) -> bool {
 			let Some(app_id) = record.app_id.or_else(|| AppOfAttester::<T>::get(&record.attester))
 			else {
 				return false;
 			};
-			Apps::<T>::get(app_id).map(|app| app.status == AppStatus::Suspended).unwrap_or(false)
+			match Apps::<T>::get(app_id) {
+				None => true,
+				Some(app) => app.status == AppStatus::Suspended,
+			}
 		}
 
 		fn occupies_slot(record: &KycRecord<T::AccountId>) -> bool {
-			!Self::record_from_suspended_app(record)
+			!Self::record_inactive(record)
 		}
 
 		fn same_issuer(
@@ -643,7 +887,7 @@ pub mod pallet {
 
 		fn drop_suspended_records(kyc_address: &T::AccountId) {
 			KycAttestations::<T>::mutate(kyc_address, |list| {
-				list.retain(|record| !Self::record_from_suspended_app(record));
+				list.retain(|record| !Self::record_inactive(record));
 			});
 			if KycAttestations::<T>::get(kyc_address).is_empty() {
 				KycAttestations::<T>::remove(kyc_address);

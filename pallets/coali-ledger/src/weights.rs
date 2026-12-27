@@ -58,12 +58,8 @@ pub trait WeightInfo {
 	fn register_decision(l: u32, ) -> Weight;
 	fn record_vote() -> Weight;
 	fn record_trust() -> Weight;
-	fn record_certified_vote() -> Weight {
-		Self::record_vote().saturating_mul(2)
-	}
-	fn record_certified_trust() -> Weight {
-		Self::record_trust().saturating_mul(2)
-	}
+	fn record_certified_vote() -> Weight;
+	fn record_certified_trust() -> Weight;
 	fn publish_snapshot(l: u32, ) -> Weight;
 	fn publish_content(l: u32, ) -> Weight;
 	fn publish_totals(l: u32, ) -> Weight;
@@ -163,6 +159,18 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		Weight::from_parts(300_000_000, 3581)
 			.saturating_add(T::DbWeight::get().reads(13_u64))
 			.saturating_add(T::DbWeight::get().writes(9_u64))
+	}
+	fn record_certified_vote() -> Weight {
+		// Placeholder until the dedicated benchmark is written into this file.
+		Weight::from_parts(552_000_000, 3582)
+			.saturating_add(T::DbWeight::get().reads(10_u64))
+			.saturating_add(T::DbWeight::get().writes(6_u64))
+	}
+	fn record_certified_trust() -> Weight {
+		// Placeholder until the dedicated benchmark is written into this file.
+		Weight::from_parts(600_000_000, 3581)
+			.saturating_add(T::DbWeight::get().reads(16_u64))
+			.saturating_add(T::DbWeight::get().writes(12_u64))
 	}
 	/// Storage: `CoaliLedger::Attesters` (r:1 w:0)
 	/// Proof: `CoaliLedger::Attesters` (`max_values`: None, `max_size`: Some(48), added: 2523, mode: `MaxEncodedLen`)
@@ -426,6 +434,16 @@ impl WeightInfo for () {
 			.saturating_add(RocksDbWeight::get().reads(13_u64))
 			.saturating_add(RocksDbWeight::get().writes(9_u64))
 	}
+	fn record_certified_vote() -> Weight {
+		Weight::from_parts(552_000_000, 3582)
+			.saturating_add(RocksDbWeight::get().reads(10_u64))
+			.saturating_add(RocksDbWeight::get().writes(6_u64))
+	}
+	fn record_certified_trust() -> Weight {
+		Weight::from_parts(600_000_000, 3581)
+			.saturating_add(RocksDbWeight::get().reads(16_u64))
+			.saturating_add(RocksDbWeight::get().writes(12_u64))
+	}
 	/// Storage: `CoaliLedger::Attesters` (r:1 w:0)
 	/// Proof: `CoaliLedger::Attesters` (`max_values`: None, `max_size`: Some(48), added: 2523, mode: `MaxEncodedLen`)
 	/// Storage: `CoaliLedger::Decisions` (r:1 w:0)
@@ -634,10 +652,10 @@ impl<W: WeightInfo, const N: u64> WeightInfo for Margin<W, N> {
 		scale_cpu::<N>(W::record_trust(), 13, 9)
 	}
 	fn record_certified_vote() -> Weight {
-		W::record_certified_vote().saturating_mul(N)
+		scale_cpu::<N>(W::record_certified_vote(), 10, 6)
 	}
 	fn record_certified_trust() -> Weight {
-		W::record_certified_trust().saturating_mul(N)
+		scale_cpu::<N>(W::record_certified_trust(), 16, 12)
 	}
 	fn publish_snapshot(l: u32) -> Weight {
 		scale_cpu::<N>(W::publish_snapshot(l), 5, 4)

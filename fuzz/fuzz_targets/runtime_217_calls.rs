@@ -15,8 +15,7 @@ use coali_fuzz::{
 use frame_support::traits::UnfilteredDispatchable;
 use libfuzzer_sys::fuzz_target;
 use pallet_coali_ledger::{
-	CategoryKind, CertifiedCategoryUse, CertifiedVoteCount, DecisionId, UncertifiedCategoryUse,
-	UncertifiedVoteCount, VoteCount,
+	CategoryKind, CertifiedCategoryUse, DecisionId, ThreeVVoteCount, UncertifiedCategoryUse, VoteCount,
 };
 use sp_runtime::AccountId32;
 
@@ -102,12 +101,10 @@ fuzz_target!(|data: &[u8]| {
 			}
 		}
 
-		// Invariant 1: Certified + Uncertified votes must always equal VoteCount on D_FUZZ.
-		assert_eq!(
-			CertifiedVoteCount::<LedgerTest>::get(D_FUZZ)
-				+ UncertifiedVoteCount::<LedgerTest>::get(D_FUZZ),
-			VoteCount::<LedgerTest>::get(D_FUZZ),
-			"vote count split invariant broken"
+		// Invariant 1: 3 V votes cannot exceed all votes.
+		assert!(
+			ThreeVVoteCount::<LedgerTest>::get(D_FUZZ) <= VoteCount::<LedgerTest>::get(D_FUZZ),
+			"3 V count above all votes"
 		);
 
 		// Invariant 2: CategoryUse(21) == CertifiedCategoryUse(21) + UncertifiedCategoryUse(21).

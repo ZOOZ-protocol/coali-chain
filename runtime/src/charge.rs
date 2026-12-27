@@ -92,7 +92,7 @@ impl TransactionExtension<RuntimeCall> for ChargeTransactionPayment {
 		};
 		let tip = self.0;
 		let pq_bytes = pq_bytes_of(call);
-		let lock_fee = pq_fee::equivalent_uncertified(call).is_some();
+		let lock_fee = pq_fee::contains_certified(call);
 		let (fee_len, fee_info, fee_pq) = pq_fee::fee_basis(call, len as u32, info, pq_bytes);
 		let fee_with_tip = discounted(fee_len, &fee_info, tip, fee_pq);
 		<Runtime as pallet_transaction_payment::Config>::OnChargeTransaction::can_withdraw_fee(

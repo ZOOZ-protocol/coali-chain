@@ -74,6 +74,8 @@ parameter_types! {
 	pub const MaxUncertifiedAttestationsPerAddress: u32 = 8;
 	pub const MaxKycDuration: u64 = 10 * 365 * 24 * 60 * 60 * 1_000;
 	pub const AppDeposit: u128 = 100 * 1_000_000_000;
+	pub const MaxGatewayNameLen: u32 = 64;
+	pub const MaxAppVersionLen: u32 = 32;
 }
 
 pub struct MockTime;
@@ -112,6 +114,8 @@ impl pallet_identity::Config for LedgerTest {
 	type Currency = Balances;
 	type RuntimeHoldReason = RuntimeHoldReason;
 	type AppDeposit = AppDeposit;
+	type MaxGatewayNameLen = MaxGatewayNameLen;
+	type MaxAppVersionLen = MaxAppVersionLen;
 }
 
 impl pallet_coali_ledger::Config for LedgerTest {
@@ -132,7 +136,27 @@ impl pallet_coali_ledger::Config for LedgerTest {
 	type IsCertifiedTicketIssuer = FuzzCertifiedIssuers;
 	type CertifiedTicketPq = ();
 	type MaxTicketTtl = frame_support::traits::ConstU64<86_400_000>;
+	type ThreeV = FuzzThreeV;
 	type WeightInfo = ();
+}
+
+pub struct FuzzThreeV;
+impl pallet_coali_ledger::ThreeVLookup<AccountId32> for FuzzThreeV {
+	fn approved_gateway(id: u32) -> Option<(AccountId32, u8)> {
+		pallet_identity::KycGateways::<LedgerTest>::get(id).and_then(|g| {
+			if g.approved {
+				Some((g.key, g.anti_duplicate))
+			} else {
+				None
+			}
+		})
+	}
+	fn gateway_id_of(key: &AccountId32) -> Option<u32> {
+		pallet_identity::Pallet::<LedgerTest>::approved_gateway_of(key)
+	}
+	fn person_sign_version(app: &AccountId32) -> Option<alloc::vec::Vec<u8>> {
+		pallet_identity::Pallet::<LedgerTest>::person_sign_cert(app).map(|c| c.version.into_inner())
+	}
 }
 
 pub type LedgerCall = pallet_coali_ledger::Call<LedgerTest>;
