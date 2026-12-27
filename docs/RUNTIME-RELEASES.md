@@ -15,13 +15,13 @@ Local runtime only. Live testnet is still **213**. No live `setCode`.
 
 | | |
 |---|---|
-| File | **not built yet** for the current 217 sources |
-| blake2-256 | none. Do not reuse an older local hash |
+| File | `coali_runtime.compact.compressed.wasm`, 829 510 bytes, built locally 27 Dec 2026 |
+| blake2-256 | `0x49eb6faa5cd12baa9147ec44b194444cf36e31186351d19bd31c69d46e003832` |
 | spec / transaction version | 217 / 4 |
 | srtool | **not yet**. Do not `setCode` until a CI release hash matches the final wasm |
 | Changes | Identity pallet: KYC on a sub-address, no person code, no person country. One active KYC per app. Uncertified KYC stops at 8 of 16 slots. Suspended-app KYC reads as uncertified and frees its slot. `register_app` holds a caution that stays while the app exists, including after certification. The deposit is refunded only on `close_app` if the app is not suspended, and kept if the app is suspended. Starting amount 100 ZOOZ; the foundation can change it with `set_app_deposit` for later registrations. A certified app that binds a different attester loses `identity_attester_approved` until a new foundation approval. `set_app_attester` needs the attester consent signature. `attestation_id` never restarts, even after `erase_kyc`. Certified tickets v2 carry genesis hash, nonce and a 24 h cap. Vote tickets carry `counts_as_national`. Certified vote and trust are billed like the matching uncertified call. Two exclusive counts. Catalog seeded after the upgrade in sudo batches. |
 
-The 25 Dec local wasm (`0x70cb87f6…5625bd`, 827 480 bytes) and the earlier `0x6dbe3426…c5ddc3` (818 092 bytes) are obsolete. The final wasm and the fork rehearsal wait until the remaining 217 work is done.
+The 25 Dec local wasm (`0x70cb87f6…5625bd`, 827 480 bytes) and the earlier `0x6dbe3426…c5ddc3` (818 092 bytes) are obsolete. The 27 Dec local hash above was rehearsed on a fresh fork of live block 1,058,080. srtool is still required before any live `setCode`.
 
 Before mainnet: replace the fixed call weights with measured benchmarks, including identity calls and the certified calls (today declared as 2× the matching single-proof weight). `seed_catalog_batch` now walks at most `limit` catalog entries from `CatalogSeedCursor`.
 
