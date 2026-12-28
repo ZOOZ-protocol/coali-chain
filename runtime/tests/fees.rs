@@ -228,7 +228,7 @@ fn a_certified_vote_costs_the_same_as_a_normal_vote() {
 			calls: vec![vote.clone()],
 		});
 		let batch_certified = RuntimeCall::Utility(pallet_utility::Call::batch {
-			calls: vec![certified_call],
+			calls: vec![certified_call.clone()],
 		});
 		let batch_n = quote(batch_normal, pallet_pq_keys::CheckPqSignature::<Runtime>::new());
 		let batch_c = quote(batch_certified, pallet_pq_keys::CheckPqSignature::<Runtime>::new());
@@ -240,6 +240,136 @@ fn a_certified_vote_costs_the_same_as_a_normal_vote() {
 			usd(batch_c.fee),
 		);
 		assert_eq!(batch_c.fee, batch_n.fee, "batch certified {} batch normal {}", batch_c.fee, batch_n.fee);
+
+		let vote_b = RuntimeCall::CoaliLedger(pallet_coali_ledger::Call::record_vote {
+			decision_id: [1; 16],
+			voter: AccountId::from([1; 32]),
+			commitment: [1; 32],
+			kind: pallet_coali_ledger::VoteKind::Direct,
+			voter_signature: hybrid_proof(),
+		});
+		let certified_b = RuntimeCall::CoaliLedger(pallet_coali_ledger::Call::record_certified_vote {
+			decision_id: [1; 16],
+			voter: AccountId::from([1; 32]),
+			commitment: [1; 32],
+			kind: pallet_coali_ledger::VoteKind::Direct,
+			voter_signature: hybrid_proof(),
+			ticket: pallet_coali_ledger::CertifiedVoteTicket {
+				nullifier: [2; 32],
+				level: 3,
+				over_18: true,
+				attester: AccountId::from([2; 32]),
+				counts_as_national: false,
+				gateway_id: 0,
+				nonce: 0,
+				expires_at: 1,
+				signature: hybrid_proof(),
+			},
+		});
+		let batch2_n = quote(
+			RuntimeCall::Utility(pallet_utility::Call::batch { calls: vec![vote.clone(), vote_b] }),
+			pallet_pq_keys::CheckPqSignature::<Runtime>::new(),
+		);
+		let batch2_c = quote(
+			RuntimeCall::Utility(pallet_utility::Call::batch {
+				calls: vec![certified_call.clone(), certified_b],
+			}),
+			pallet_pq_keys::CheckPqSignature::<Runtime>::new(),
+		);
+		assert_eq!(batch2_c.fee, batch2_n.fee, "batch2 certified {} batch2 normal {}", batch2_c.fee, batch2_n.fee);
+
+		let wrap = |inner: RuntimeCall| {
+			[
+				(
+					"proxy",
+					RuntimeCall::Proxy(pallet_proxy::Call::proxy {
+						real: AccountId::from([3; 32]).into(),
+						force_proxy_type: None,
+						call: Box::new(inner.clone()),
+					}),
+				),
+				(
+					"multisig1",
+					RuntimeCall::Multisig(pallet_multisig::Call::as_multi_threshold_1 {
+						other_signatories: vec![AccountId::from([4; 32])],
+						call: Box::new(inner.clone()),
+					}),
+				),
+				(
+					"multisig",
+					RuntimeCall::Multisig(pallet_multisig::Call::as_multi {
+						threshold: 2,
+						other_signatories: vec![AccountId::from([4; 32]), AccountId::from([5; 32])],
+						maybe_timepoint: None,
+						call: Box::new(inner.clone()),
+						max_weight: Default::default(),
+					}),
+				),
+				(
+					"sudo",
+					RuntimeCall::Sudo(pallet_sudo::Call::sudo { call: Box::new(inner.clone()) }),
+				),
+				(
+					"sudo_as",
+					RuntimeCall::Sudo(pallet_sudo::Call::sudo_as {
+						who: AccountId::from([6; 32]).into(),
+						call: Box::new(inner.clone()),
+					}),
+				),
+				(
+					"sudo_unchecked_weight",
+					RuntimeCall::Sudo(pallet_sudo::Call::sudo_unchecked_weight {
+						call: Box::new(inner),
+						weight: Default::default(),
+					}),
+				),
+			]
+		};
+		for ((name, normal_call), (_, certified_wrapped)) in
+			wrap(vote.clone()).into_iter().zip(wrap(certified_call.clone()))
+		{
+			let n = quote(normal_call, pallet_pq_keys::CheckPqSignature::<Runtime>::new());
+			let c = quote(certified_wrapped, pallet_pq_keys::CheckPqSignature::<Runtime>::new());
+			eprintln!("{name} fee normal {} certified {}", n.fee, c.fee);
+			assert_eq!(c.fee, n.fee, "{name} certified {} normal {}", c.fee, n.fee);
+		}
+
+		let trust = RuntimeCall::CoaliLedger(pallet_coali_ledger::Call::record_trust {
+			truster: AccountId::from([1; 32]),
+			trusted: AccountId::from([2; 32]),
+			category: 1,
+			action: pallet_coali_ledger::TrustAction::Give,
+			nonce: 0,
+			truster_signature: hybrid_proof(),
+		});
+		let certified_trust = RuntimeCall::CoaliLedger(pallet_coali_ledger::Call::record_certified_trust {
+			truster: AccountId::from([1; 32]),
+			trusted: AccountId::from([2; 32]),
+			category: 1,
+			action: pallet_coali_ledger::TrustAction::Give,
+			nonce: 0,
+			truster_signature: hybrid_proof(),
+			ticket: Some(pallet_coali_ledger::CertifiedTrustTicket {
+				nullifier: [3; 32],
+				level: 3,
+				over_18: true,
+				attester: AccountId::from([2; 32]),
+				gateway_id: 0,
+				nonce: 0,
+				expires_at: 1,
+				signature: hybrid_proof(),
+			}),
+		});
+		for ((name, normal_call), (_, certified_wrapped)) in
+			wrap(trust.clone()).into_iter().zip(wrap(certified_trust.clone()))
+		{
+			let n = quote(normal_call, pallet_pq_keys::CheckPqSignature::<Runtime>::new());
+			let c = quote(certified_wrapped, pallet_pq_keys::CheckPqSignature::<Runtime>::new());
+			assert_eq!(c.fee, n.fee, "trust {name} certified {} normal {}", c.fee, n.fee);
+		}
+		let trust_n = quote(trust, pallet_pq_keys::CheckPqSignature::<Runtime>::new());
+		let trust_c = quote(certified_trust, pallet_pq_keys::CheckPqSignature::<Runtime>::new());
+		assert_eq!(trust_c.fee, trust_n.fee, "trust certified {} normal {}", trust_c.fee, trust_n.fee);
 	});
 }
 

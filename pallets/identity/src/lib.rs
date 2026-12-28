@@ -451,7 +451,7 @@ pub mod pallet {
 		/// and does not write `proofOfTrust.Verified`. The chain does not check duplicates.
 		/// A new write from the same app replaces that app's previous attestation.
 		#[pallet::call_index(5)]
-		#[pallet::weight(Weight::from_parts(32_000_000, 4_000).saturating_add(T::DbWeight::get().reads_writes(5, 2)))]
+		#[pallet::weight(Weight::from_parts(98_000_000, 4_000).saturating_add(T::DbWeight::get().reads_writes(21, 2)))]
 		pub fn attest_kyc(
 			origin: OriginFor<T>,
 			kyc_address: T::AccountId,
@@ -622,7 +622,7 @@ pub mod pallet {
 		/// Foundation removes every KYC on `kyc_address` written by a suspended
 		/// or closed app.
 		#[pallet::call_index(12)]
-		#[pallet::weight(Weight::from_parts(16_000_000, 3_000).saturating_add(T::DbWeight::get().reads_writes(2, 1)))]
+		#[pallet::weight(Weight::from_parts(93_000_000, 3_111).saturating_add(T::DbWeight::get().reads_writes(17, 1)))]
 		pub fn purge_suspended_kyc(
 			origin: OriginFor<T>,
 			kyc_address: T::AccountId,

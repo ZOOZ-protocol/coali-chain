@@ -458,10 +458,21 @@ pub mod pallet {
 	/// Lets a benchmark mark an account as a certified ticket issuer.
 	pub trait BenchmarkHelper<AccountId> {
 		fn allow_ticket_issuer(who: &AccountId);
+		/// Approve `who` as a KYC gateway and return its id. Worst-case 3 V path.
+		fn approve_gateway(who: &AccountId) -> u32;
+		/// Certify person-sign for the app that registers the decision.
+		fn certify_person_sign(app: &AccountId);
+		/// Mark `who` as identity-verified so a trust writes `VerifiedTrust`.
+		fn mark_verified(who: &AccountId);
 	}
 
 	impl<AccountId> BenchmarkHelper<AccountId> for () {
 		fn allow_ticket_issuer(_who: &AccountId) {}
+		fn approve_gateway(_who: &AccountId) -> u32 {
+			0
+		}
+		fn certify_person_sign(_app: &AccountId) {}
+		fn mark_verified(_who: &AccountId) {}
 	}
 
 	/// Registered ML-DSA key and mandatory PQ flag for certified ticket issuers.

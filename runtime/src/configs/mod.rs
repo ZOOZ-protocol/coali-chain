@@ -370,6 +370,34 @@ impl pallet_coali_ledger::BenchmarkHelper<AccountId> for RuntimeBenchmarkHelper 
 	fn allow_ticket_issuer(who: &AccountId) {
 		pallet_proof_of_trust::IdentityAttesters::<Runtime>::insert(who, ());
 	}
+	fn approve_gateway(who: &AccountId) -> u32 {
+		if let Some(id) = pallet_identity::Pallet::<Runtime>::approved_gateway_of(who) {
+			return id;
+		}
+		let id = 1u32;
+		let name = b"bench-gw".to_vec().try_into().expect("gateway name");
+		let _ = pallet_identity::Pallet::<Runtime>::approve_kyc_gateway(
+			frame_system::RawOrigin::Root.into(),
+			id,
+			who.clone(),
+			name,
+			1,
+		);
+		id
+	}
+	fn certify_person_sign(app: &AccountId) {
+		let version = b"1.0".to_vec().try_into().expect("version");
+		let _ = pallet_identity::Pallet::<Runtime>::certify_app_person_sign(
+			frame_system::RawOrigin::Root.into(),
+			app.clone(),
+			version,
+			1,
+			1,
+		);
+	}
+	fn mark_verified(who: &AccountId) {
+		pallet_proof_of_trust::Verified::<Runtime>::insert(who, who);
+	}
 }
 
 pub struct RuntimeThreeV;

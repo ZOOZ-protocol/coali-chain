@@ -407,6 +407,43 @@ fn t09_two_counts_are_readable_side_by_side() {
 	});
 }
 
+fn live_three_v(decision: DecisionId, voter: &AccountId) -> bool {
+	let Some(rec) = pallet_coali_ledger::CertifiedVotes::<Runtime>::get(decision, voter) else {
+		return false;
+	};
+	let kyc_ok = (1..=3).contains(&rec.level);
+	let anti_ok = Identity::gateway(rec.gateway_id)
+		.is_some_and(|g| g.approved && (g.anti_duplicate == 1 || g.anti_duplicate == 2));
+	let cert = Identity::person_sign_cert(&attester());
+	let person_ok = rec.person_signed
+		&& cert.as_ref().is_some_and(|c| c.version.as_slice() == rec.app_version.as_slice());
+	kyc_ok && anti_ok && person_ok
+}
+
+#[test]
+fn withdraw_person_sign_drops_live_three_v_while_stored_count_stays() {
+	ext().execute_with(|| {
+		register();
+		let (voter, sig) = signed_vote("live-3v", [7; 32]);
+		let ticket = signed_ticket(&voter, [9; 32]);
+		assert_ok!(CoaliLedger::record_certified_vote(
+			as_attester(),
+			D1,
+			voter.clone(),
+			[7; 32],
+			VoteKind::Direct,
+			sig,
+			ticket
+		));
+		assert_eq!(ThreeVVoteCount::<Runtime>::get(D1), 1);
+		assert!(live_three_v(D1, &voter));
+
+		assert_ok!(Identity::withdraw_app_person_sign(RuntimeOrigin::root(), attester()));
+		assert_eq!(ThreeVVoteCount::<Runtime>::get(D1), 1);
+		assert!(!live_three_v(D1, &voter));
+	});
+}
+
 #[test]
 fn t10_snapshot_totals_add_up_to_certified_and_uncertified_votes() {
 	ext().execute_with(|| {

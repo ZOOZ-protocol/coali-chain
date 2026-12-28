@@ -142,6 +142,12 @@ fn register<T: Config>(who: &T::AccountId, id: DecisionId) {
 		.expect("registered");
 }
 
+/// Position category `prime_minister`, so a certified vote also writes the national counter.
+fn register_position<T: Config>(who: &T::AccountId, id: DecisionId) {
+	Pallet::<T>::register_decision(RawOrigin::Signed(who.clone()).into(), id, content(100), 24, ends::<T>(), u32::MAX)
+		.expect("registered");
+}
+
 /// Canonical totals of about `len` bytes adding up to `votes`.
 fn totals(len: u32, votes: u32) -> BoundedVec<u8, MaxTotalsLen> {
 	let mut out = alloc::format!("{{\"a\":{votes}");
@@ -210,19 +216,21 @@ mod benchmarks {
 	#[benchmark]
 	fn record_certified_vote() {
 		let who = attester::<T>();
-		register::<T>(&who, [1; 16]);
+		register_position::<T>(&who, [1; 16]);
+		T::BenchmarkHelper::certify_person_sign(&who);
 		let (public, voter) = key::<T>();
 		let commitment = [7u8; 32];
 		let voter_signature = hybrid_vote_proof::<T>(&public, &voter, &commitment);
 		let (issuer_public, issuer) = key::<T>();
 		T::BenchmarkHelper::allow_ticket_issuer(&issuer);
+		let gateway_id = T::BenchmarkHelper::approve_gateway(&issuer);
 		let mut ticket = CertifiedVoteTicket {
 			nullifier: [9u8; 32],
 			level: 3,
 			over_18: true,
 			attester: issuer.clone(),
-			counts_as_national: false,
-			gateway_id: 0,
+			counts_as_national: true,
+			gateway_id,
 			nonce: 0,
 			expires_at: Pallet::<T>::now().saturating_add(3_600_000),
 			signature: UserProof::Classic(sign::<T>(&issuer_public, b"x")),
@@ -243,22 +251,27 @@ mod benchmarks {
 			ticket,
 		);
 		assert!(Votes::<T>::contains_key([1; 16], &voter));
+		assert_eq!(ThreeVVoteCount::<T>::get([1; 16]), 1);
+		assert_eq!(CertifiedNationalVoteCount::<T>::get([1; 16]), 1);
 	}
 
 	#[benchmark]
 	fn record_certified_trust() {
 		let who = attester::<T>();
+		T::BenchmarkHelper::certify_person_sign(&who);
 		let (public, truster) = key::<T>();
+		T::BenchmarkHelper::mark_verified(&truster);
 		let trusted: T::AccountId = account("trusted", 0, 0);
 		let truster_signature = hybrid_trust_proof::<T>(&public, &truster, &trusted);
 		let (issuer_public, issuer) = key::<T>();
 		T::BenchmarkHelper::allow_ticket_issuer(&issuer);
+		let gateway_id = T::BenchmarkHelper::approve_gateway(&issuer);
 		let mut ticket = CertifiedTrustTicket {
 			nullifier: [8u8; 32],
 			level: 3,
 			over_18: true,
 			attester: issuer.clone(),
-			gateway_id: 0,
+			gateway_id,
 			nonce: 0,
 			expires_at: Pallet::<T>::now().saturating_add(3_600_000),
 			signature: UserProof::Classic(sign::<T>(&issuer_public, b"x")),

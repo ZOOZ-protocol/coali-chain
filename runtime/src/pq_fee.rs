@@ -247,6 +247,40 @@ pub fn rewrite_certified(call: &RuntimeCall) -> Option<RuntimeCall> {
 		}),
 		RuntimeCall::Sudo(pallet_sudo::Call::sudo { call }) => rewrite_certified(call)
 			.map(|call| RuntimeCall::Sudo(pallet_sudo::Call::sudo { call: Box::new(call) })),
+		RuntimeCall::Sudo(pallet_sudo::Call::sudo_unchecked_weight { call, weight }) => {
+			rewrite_certified(call).map(|call| {
+				RuntimeCall::Sudo(pallet_sudo::Call::sudo_unchecked_weight {
+					call: Box::new(call),
+					weight: *weight,
+				})
+			})
+		},
+		RuntimeCall::Sudo(pallet_sudo::Call::sudo_as { who, call }) => rewrite_certified(call).map(|call| {
+			RuntimeCall::Sudo(pallet_sudo::Call::sudo_as { who: who.clone(), call: Box::new(call) })
+		}),
+		RuntimeCall::Multisig(pallet_multisig::Call::as_multi {
+			threshold,
+			other_signatories,
+			maybe_timepoint,
+			call,
+			max_weight,
+		}) => rewrite_certified(call).map(|call| {
+			RuntimeCall::Multisig(pallet_multisig::Call::as_multi {
+				threshold: *threshold,
+				other_signatories: other_signatories.clone(),
+				maybe_timepoint: *maybe_timepoint,
+				call: Box::new(call),
+				max_weight: *max_weight,
+			})
+		}),
+		RuntimeCall::Multisig(pallet_multisig::Call::as_multi_threshold_1 { other_signatories, call }) => {
+			rewrite_certified(call).map(|call| {
+				RuntimeCall::Multisig(pallet_multisig::Call::as_multi_threshold_1 {
+					other_signatories: other_signatories.clone(),
+					call: Box::new(call),
+				})
+			})
+		},
 		_ => None,
 	}
 }
@@ -265,9 +299,36 @@ fn rewrite_list(calls: &[RuntimeCall]) -> Option<alloc::vec::Vec<RuntimeCall>> {
 	changed.then_some(out)
 }
 
+/// SCALE compact length prefix of `body` bytes.
+fn compact_prefix_len(body: u32) -> u32 {
+	if body < 64 {
+		1
+	} else if body < 16_384 {
+		2
+	} else if body < 1_073_741_824 {
+		4
+	} else {
+		5
+	}
+}
+
+/// Body length of an encoded extrinsic whose compact prefix is included in `encoded`.
+fn extrinsic_body_len(encoded: u32) -> u32 {
+	for prefix in [1u32, 2, 4, 5, 6, 7, 8, 9] {
+		if encoded > prefix {
+			let body = encoded - prefix;
+			if compact_prefix_len(body) == prefix {
+				return body;
+			}
+		}
+	}
+	encoded
+}
+
 /// Length, dispatch info and PQ bytes used to price `call`.
-/// A certified vote or trust, including inside a batch, is billed as the matching
-/// uncertified call.
+/// A certified vote or trust, including inside a batch, proxy, multisig or sudo,
+/// is billed as the matching uncertified call: same rewritten length, same weight,
+/// same PQ discount.
 pub fn fee_basis(
 	call: &RuntimeCall,
 	len: u32,
@@ -275,14 +336,20 @@ pub fn fee_basis(
 	pq_bytes: u32,
 ) -> (u32, DispatchInfo, u32) {
 	if let Some(eq) = rewrite_certified(call) {
-		let extra = (call.encoded_size() as u32).saturating_sub(eq.encoded_size() as u32);
+		// Keep the envelope (signer, signature, extensions) and replace the call.
+		// The compact prefix is recomputed: a batch of two certified votes crosses
+		// the 16_384-byte compact boundary, which otherwise leaves a 202_511 gap.
+		let body = extrinsic_body_len(len);
+		let overhead = body.saturating_sub(call.encoded_size() as u32);
+		let eq_body = overhead.saturating_add(eq.encoded_size() as u32);
+		let fee_len = eq_body.saturating_add(compact_prefix_len(eq_body));
 		let eq_pq = call_pq_bytes(&eq).saturating_add(pq_bytes.saturating_sub(call_pq_bytes(call)));
 		let eq_info = eq.get_dispatch_info();
 		let mut priced = info.clone();
 		priced.call_weight = eq_info.call_weight;
 		priced.class = eq_info.class;
 		priced.pays_fee = eq_info.pays_fee;
-		(len.saturating_sub(extra), priced, eq_pq)
+		(fee_len, priced, eq_pq)
 	} else {
 		(len, info.clone(), pq_bytes)
 	}

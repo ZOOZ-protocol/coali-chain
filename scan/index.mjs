@@ -251,6 +251,20 @@ function decodeKycList(raw) {
   }));
 }
 
+async function liveThreeVCount(decisionId) {
+  if (!api.query.coaliLedger.certifiedVotes) return 0;
+  const info = await api.query.coaliLedger.decisions(decisionId);
+  const app = info.isSome ? info.unwrap().registeredBy.toString() : null;
+  const rows = await api.query.coaliLedger.certifiedVotes.entries(decisionId);
+  let n = 0;
+  for (const [, value] of rows) {
+    const rec = certifiedVoteTags(value.unwrap());
+    const three = await threeVOf(rec, app);
+    if (three.kyc.ok && three.antiDuplicate.ok && three.personSigned.ok) n += 1;
+  }
+  return n;
+}
+
 async function gatewayTotals(decisionId) {
   if (!api.query.coaliLedger.certifiedVotes) return [];
   const info = await api.query.coaliLedger.decisions(decisionId);
@@ -1160,7 +1174,7 @@ const routes = {
     const id = String(p.id ?? "").toLowerCase();
     if (!/^0x[0-9a-f]{32}$/.test(id)) return null;
     const L = api.query.coaliLedger;
-    const [info, count, content, snaps, totals, rules, proofs, log, recount, revealed, threeVCount] = await Promise.all([
+    const [info, count, content, snaps, totals, rules, proofs, log, recount, revealed] = await Promise.all([
       L.decisions(id),
       L.voteCount(id),
       L.decisionContent?.(id),
@@ -1171,7 +1185,6 @@ const routes = {
       L.voteLog?.(id),
       L.recountOf?.(id),
       L.revealedCount?.(id),
-      L.threeVVoteCount?.(id) ?? null,
     ]);
     if (info.isNone) return null;
     const d = info.unwrap();
@@ -1215,7 +1228,7 @@ const routes = {
       registeredAt: d.registeredAt.toNumber(),
       closed: d.closed.isTrue,
       votes: count.toNumber(),
-      threeVVotes: threeVCount ? threeVCount.toNumber() : 0,
+      threeVVotes: await liveThreeVCount(id),
       byGateway: await gatewayTotals(id),
       duplicatesPossibleBetweenGateways: true,
       requirements: rules?.isSome
@@ -1242,15 +1255,14 @@ const routes = {
     const id = String(p.id ?? "").toLowerCase();
     if (!/^0x[0-9a-f]{32}$/.test(id)) return null;
     const L = api.query.coaliLedger;
-    const [info, votes, threeVCount] = await Promise.all([
+    const [info, votes] = await Promise.all([
       L.decisions(id),
       L.voteCount(id),
-      L.threeVVoteCount?.(id) ?? null,
     ]);
     if (info.isNone) return null;
     const closed = info.unwrap().closed.isTrue;
     const n = votes.toNumber();
-    const threeVVotes = threeVCount ? threeVCount.toNumber() : 0;
+    const threeVVotes = await liveThreeVCount(id);
     if (!closed) return { id, closed: false, votes: n, threeVVotes, sealed: true };
     const [choices, recount, revealed] = await Promise.all([
       revealedChoices(id, L),

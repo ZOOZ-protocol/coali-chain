@@ -44,6 +44,41 @@ fn open_app<T: Config>(owner: &T::AccountId) -> u32 {
 	app_id
 }
 
+fn store_kyc<T: Config>(kyc: &T::AccountId, records: alloc::vec::Vec<KycRecord<T::AccountId>>) {
+	let n = records.len() as u32;
+	let list: BoundedVec<_, T::MaxAttestationsPerAddress> = records.try_into().expect("kyc list");
+	KycAttestations::<T>::insert(kyc, list);
+	NextAttestationId::<T>::insert(kyc, n);
+}
+
+fn inactive_app_record<T: Config>(
+	owner_tag: &'static str,
+	i: u32,
+	attestation_id: u32,
+	expires_at: u64,
+) -> KycRecord<T::AccountId>
+where
+	T::Signer: From<sr25519::Public>,
+	T::Signature: From<sr25519::Signature>,
+{
+	let owner: T::AccountId = account(owner_tag, i, 0);
+	let app_id = open_app::<T>(&owner);
+	let attester = bind::<T>(&owner, app_id);
+	Pallet::<T>::set_app_status(RawOrigin::Root.into(), app_id, AppStatus::Approved).unwrap();
+	Pallet::<T>::set_app_identity_attester_approved(RawOrigin::Root.into(), app_id, true).unwrap();
+	Pallet::<T>::set_app_status(RawOrigin::Root.into(), app_id, AppStatus::Suspended).unwrap();
+	KycRecord {
+		attestation_id,
+		level: 2,
+		over_18: true,
+		attester,
+		attested_at: Pallet::<T>::now(),
+		expires_at,
+		certified_zooz: true,
+		app_id: Some(app_id),
+	}
+}
+
 fn bind<T: Config>(owner: &T::AccountId, app_id: u32) -> T::AccountId
 where
 	T::Signer: From<sr25519::Public>,
@@ -125,9 +160,31 @@ mod benchmarks {
 		T::BenchmarkHelper::allow_identity_attester(&attester);
 		let kyc: T::AccountId = account("kyc", 0, 0);
 		let expires_at = Pallet::<T>::now().saturating_add(86_400_000);
+		// 16 records: 8 inactive app KYC (each re-reads the app) and 8 live ones.
+		// Inserted directly: `attest_kyc` itself drops suspended records.
+		let mut records = alloc::vec::Vec::new();
+		for i in 0..8u32 {
+			records.push(inactive_app_record::<T>("own", i, i, expires_at));
+		}
+		for i in 0..8u32 {
+			let other: T::AccountId = account("found", i, 0);
+			T::BenchmarkHelper::allow_identity_attester(&other);
+			records.push(KycRecord {
+				attestation_id: 8 + i,
+				level: 3,
+				over_18: true,
+				attester: other,
+				attested_at: Pallet::<T>::now(),
+				expires_at,
+				certified_zooz: true,
+				app_id: None,
+			});
+		}
+		store_kyc::<T>(&kyc, records);
+		assert_eq!(KycAttestations::<T>::get(&kyc).len(), 16);
 		#[extrinsic_call]
 		_(RawOrigin::Signed(attester), kyc.clone(), 3, true, expires_at);
-		assert_eq!(KycAttestations::<T>::get(&kyc).len(), 1);
+		assert_eq!(KycAttestations::<T>::get(&kyc).len(), 9);
 	}
 
 	#[benchmark]
@@ -209,14 +266,14 @@ mod benchmarks {
 
 	#[benchmark]
 	fn purge_suspended_kyc() {
-		let owner: T::AccountId = account("owner", 0, 0);
-		let app_id = open_app::<T>(&owner);
-		let attester = bind::<T>(&owner, app_id);
-		Pallet::<T>::set_app_status(RawOrigin::Root.into(), app_id, AppStatus::Approved).unwrap();
 		let kyc: T::AccountId = account("kyc", 0, 0);
 		let expires_at = Pallet::<T>::now().saturating_add(86_400_000);
-		Pallet::<T>::attest_kyc(RawOrigin::Signed(attester).into(), kyc.clone(), 2, true, expires_at).unwrap();
-		Pallet::<T>::set_app_status(RawOrigin::Root.into(), app_id, AppStatus::Suspended).unwrap();
+		let mut records = alloc::vec::Vec::new();
+		for i in 0..16u32 {
+			records.push(inactive_app_record::<T>("pown", i, i, expires_at));
+		}
+		store_kyc::<T>(&kyc, records);
+		assert_eq!(KycAttestations::<T>::get(&kyc).len(), 16);
 		#[extrinsic_call]
 		_(RawOrigin::Root, kyc.clone());
 		assert!(KycAttestations::<T>::get(&kyc).is_empty());

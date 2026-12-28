@@ -169,16 +169,18 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().writes(10_u64))
 	}
 	fn record_certified_vote() -> Weight {
-		// Hybrid voter proof plus hybrid ticket; wasmtime compiled, 2026-12-28.
-		Weight::from_parts(570_000_000, 3582)
-			.saturating_add(T::DbWeight::get().reads(18_u64))
-			.saturating_add(T::DbWeight::get().writes(6_u64))
+		// Worst case: position category, green 3 V (ThreeVVoteCount + national counter).
+		// Hybrid voter proof plus hybrid ticket; wasmtime compiled, 2026-12-29.
+		Weight::from_parts(594_000_000, 3582)
+			.saturating_add(T::DbWeight::get().reads(19_u64))
+			.saturating_add(T::DbWeight::get().writes(8_u64))
 	}
 	fn record_certified_trust() -> Weight {
-		// Hybrid truster proof plus hybrid ticket; wasmtime compiled, 2026-12-28.
-		Weight::from_parts(579_000_000, 3581)
-			.saturating_add(T::DbWeight::get().reads(22_u64))
-			.saturating_add(T::DbWeight::get().writes(12_u64))
+		// Worst case: verified giver writes VerifiedTrust.
+		// Hybrid truster proof plus hybrid ticket; wasmtime compiled, 2026-12-29.
+		Weight::from_parts(589_000_000, 3581)
+			.saturating_add(T::DbWeight::get().reads(23_u64))
+			.saturating_add(T::DbWeight::get().writes(13_u64))
 	}
 	/// Storage: `CoaliLedger::Attesters` (r:1 w:0)
 	/// Proof: `CoaliLedger::Attesters` (`max_values`: None, `max_size`: Some(48), added: 2523, mode: `MaxEncodedLen`)
@@ -492,14 +494,14 @@ impl WeightInfo for () {
 			.saturating_add(RocksDbWeight::get().writes(10_u64))
 	}
 	fn record_certified_vote() -> Weight {
-		Weight::from_parts(570_000_000, 3582)
-			.saturating_add(RocksDbWeight::get().reads(18_u64))
-			.saturating_add(RocksDbWeight::get().writes(6_u64))
+		Weight::from_parts(594_000_000, 3582)
+			.saturating_add(RocksDbWeight::get().reads(19_u64))
+			.saturating_add(RocksDbWeight::get().writes(8_u64))
 	}
 	fn record_certified_trust() -> Weight {
-		Weight::from_parts(579_000_000, 3581)
-			.saturating_add(RocksDbWeight::get().reads(22_u64))
-			.saturating_add(RocksDbWeight::get().writes(12_u64))
+		Weight::from_parts(589_000_000, 3581)
+			.saturating_add(RocksDbWeight::get().reads(23_u64))
+			.saturating_add(RocksDbWeight::get().writes(13_u64))
 	}
 	/// Storage: `CoaliLedger::Attesters` (r:1 w:0)
 	/// Proof: `CoaliLedger::Attesters` (`max_values`: None, `max_size`: Some(48), added: 2523, mode: `MaxEncodedLen`)
@@ -757,10 +759,10 @@ impl<W: WeightInfo, const N: u64> WeightInfo for Margin<W, N> {
 		scale_cpu::<N>(W::record_trust(), 14, 10)
 	}
 	fn record_certified_vote() -> Weight {
-		scale_cpu::<N>(W::record_certified_vote(), 18, 6)
+		scale_cpu::<N>(W::record_certified_vote(), 19, 8)
 	}
 	fn record_certified_trust() -> Weight {
-		scale_cpu::<N>(W::record_certified_trust(), 22, 12)
+		scale_cpu::<N>(W::record_certified_trust(), 23, 13)
 	}
 	fn publish_snapshot(l: u32) -> Weight {
 		scale_cpu::<N>(W::publish_snapshot(l), 5, 4)

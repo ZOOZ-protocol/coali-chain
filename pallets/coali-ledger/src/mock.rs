@@ -70,6 +70,20 @@ impl pallet_coali_ledger::BenchmarkHelper<AccountId32> for MockBenchmarkHelper {
 			}
 		});
 	}
+	fn approve_gateway(who: &AccountId32) -> u32 {
+		if let Some(id) = <MockThreeV as pallet_coali_ledger::ThreeVLookup<AccountId32>>::gateway_id_of(who) {
+			return id;
+		}
+		let id = NextGatewayId::get();
+		NextGatewayId::set(id.saturating_add(1));
+		ExtraGateways::mutate(|v| v.push((who.clone(), id)));
+		Self::allow_ticket_issuer(who);
+		id
+	}
+	fn certify_person_sign(_app: &AccountId32) {
+		PersonSignOn::set(true);
+	}
+	fn mark_verified(_who: &AccountId32) {}
 }
 
 parameter_types! {
@@ -81,6 +95,8 @@ parameter_types! {
 	pub static TrustChangePeriod: u64 = 3_600_000;
 	pub static PersonSignOn: bool = true;
 	pub static ExtraTicketIssuers: Vec<AccountId32> = vec![];
+	pub static ExtraGateways: Vec<(AccountId32, u32)> = vec![];
+	pub static NextGatewayId: u32 = 2;
 }
 
 pub struct MockThreeV;
@@ -89,14 +105,14 @@ impl pallet_coali_ledger::ThreeVLookup<AccountId32> for MockThreeV {
 		if id == 1 {
 			Some((ticket_issuer(), 1))
 		} else {
-			None
+			ExtraGateways::get().into_iter().find(|(_, gid)| *gid == id).map(|(who, _)| (who, 1))
 		}
 	}
 	fn gateway_id_of(key: &AccountId32) -> Option<u32> {
 		if *key == ticket_issuer() {
 			Some(1)
 		} else {
-			None
+			ExtraGateways::get().into_iter().find(|(who, _)| who == key).map(|(_, id)| id)
 		}
 	}
 	fn person_sign_version(_app: &AccountId32) -> Option<Vec<u8>> {
