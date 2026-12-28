@@ -455,6 +455,15 @@ pub mod pallet {
 		}
 	}
 
+	/// Lets a benchmark mark an account as a certified ticket issuer.
+	pub trait BenchmarkHelper<AccountId> {
+		fn allow_ticket_issuer(who: &AccountId);
+	}
+
+	impl<AccountId> BenchmarkHelper<AccountId> for () {
+		fn allow_ticket_issuer(_who: &AccountId) {}
+	}
+
 	/// Registered ML-DSA key and mandatory PQ flag for certified ticket issuers.
 	pub trait CertifiedTicketPq<AccountId> {
 		fn registered_mldsa(who: &AccountId) -> Option<[u8; ML_DSA_65_PK_LEN]>;
@@ -586,6 +595,7 @@ pub mod pallet {
 		#[pallet::constant]
 		type MaxTicketTtl: Get<u64>;
 		type ThreeV: ThreeVLookup<Self::AccountId>;
+		type BenchmarkHelper: BenchmarkHelper<Self::AccountId>;
 		type WeightInfo: WeightInfo;
 	}
 
@@ -1548,9 +1558,7 @@ pub mod pallet {
 		/// When `required` is true, classic (sr25519-only) vote/trust proofs are refused.
 		/// Default is false. Root only.
 		#[pallet::call_index(13)]
-		#[pallet::weight(
-			T::DbWeight::get().reads_writes(0, 1).saturating_add(Weight::from_parts(10_000_000, 0))
-		)]
+		#[pallet::weight(T::WeightInfo::set_hybrid_required())]
 		pub fn set_hybrid_required(origin: OriginFor<T>, required: bool) -> DispatchResult {
 			T::AdminOrigin::ensure_origin(origin)?;
 			HybridRequired::<T>::put(required);
@@ -1670,7 +1678,7 @@ pub mod pallet {
 
 		/// Vote sent by the app. The person signature is absent, so the third V is grey.
 		#[pallet::call_index(18)]
-		#[pallet::weight((T::WeightInfo::record_vote(), frame_support::dispatch::DispatchClass::Operational))]
+		#[pallet::weight((T::WeightInfo::record_vote_by_app(), frame_support::dispatch::DispatchClass::Operational))]
 		pub fn record_vote_by_app(
 			origin: OriginFor<T>,
 			decision_id: DecisionId,
@@ -1705,7 +1713,7 @@ pub mod pallet {
 
 		/// Certified vote sent by the app without the person's signature.
 		#[pallet::call_index(19)]
-		#[pallet::weight((T::WeightInfo::record_certified_vote(), frame_support::dispatch::DispatchClass::Operational))]
+		#[pallet::weight((T::WeightInfo::record_certified_vote_by_app(), frame_support::dispatch::DispatchClass::Operational))]
 		pub fn record_certified_vote_by_app(
 			origin: OriginFor<T>,
 			decision_id: DecisionId,
@@ -1741,7 +1749,7 @@ pub mod pallet {
 
 		/// Trust sent by the app without the person's signature.
 		#[pallet::call_index(20)]
-		#[pallet::weight(T::WeightInfo::record_trust())]
+		#[pallet::weight(T::WeightInfo::record_trust_by_app())]
 		#[allow(clippy::too_many_arguments)]
 		pub fn record_trust_by_app(
 			origin: OriginFor<T>,
@@ -1794,7 +1802,7 @@ pub mod pallet {
 
 		/// Certified trust sent by the app without the person's signature.
 		#[pallet::call_index(21)]
-		#[pallet::weight(T::WeightInfo::record_certified_trust())]
+		#[pallet::weight(T::WeightInfo::record_certified_trust_by_app())]
 		#[allow(clippy::too_many_arguments)]
 		pub fn record_certified_trust_by_app(
 			origin: OriginFor<T>,
@@ -1813,7 +1821,7 @@ pub mod pallet {
 
 		/// Creator sets the vote requirement. Locked at the first vote.
 		#[pallet::call_index(22)]
-		#[pallet::weight(T::WeightInfo::set_rules())]
+		#[pallet::weight(T::WeightInfo::set_decision_requirements())]
 		pub fn set_decision_requirements(
 			origin: OriginFor<T>,
 			decision_id: DecisionId,
@@ -1842,7 +1850,7 @@ pub mod pallet {
 
 		/// Changes the end date of an open decision that has no vote yet. Locked from the first vote.
 		#[pallet::call_index(17)]
-		#[pallet::weight(T::WeightInfo::set_rules())]
+		#[pallet::weight(T::WeightInfo::change_ends_at())]
 		pub fn change_ends_at(
 			origin: OriginFor<T>,
 			decision_id: DecisionId,

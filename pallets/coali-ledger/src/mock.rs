@@ -57,7 +57,18 @@ pub fn ticket_issuer() -> AccountId32 {
 pub struct TicketIssuers;
 impl Contains<AccountId32> for TicketIssuers {
 	fn contains(who: &AccountId32) -> bool {
-		*who == ticket_issuer()
+		*who == ticket_issuer() || ExtraTicketIssuers::get().iter().any(|x| x == who)
+	}
+}
+
+pub struct MockBenchmarkHelper;
+impl pallet_coali_ledger::BenchmarkHelper<AccountId32> for MockBenchmarkHelper {
+	fn allow_ticket_issuer(who: &AccountId32) {
+		ExtraTicketIssuers::mutate(|v| {
+			if !v.iter().any(|x| x == who) {
+				v.push(who.clone());
+			}
+		});
 	}
 }
 
@@ -69,6 +80,7 @@ parameter_types! {
 	pub static TrustBlockQuota: sp_runtime::Perbill = sp_runtime::Perbill::from_percent(15);
 	pub static TrustChangePeriod: u64 = 3_600_000;
 	pub static PersonSignOn: bool = true;
+	pub static ExtraTicketIssuers: Vec<AccountId32> = vec![];
 }
 
 pub struct MockThreeV;
@@ -137,6 +149,7 @@ impl pallet_coali_ledger::Config for Test {
 	type CertifiedTicketPq = ();
 	type MaxTicketTtl = frame_support::traits::ConstU64<86_400_000>;
 	type ThreeV = MockThreeV;
+	type BenchmarkHelper = MockBenchmarkHelper;
 	type WeightInfo = ();
 }
 

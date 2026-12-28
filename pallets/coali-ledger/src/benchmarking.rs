@@ -215,6 +215,7 @@ mod benchmarks {
 		let commitment = [7u8; 32];
 		let voter_signature = hybrid_vote_proof::<T>(&public, &voter, &commitment);
 		let (issuer_public, issuer) = key::<T>();
+		T::BenchmarkHelper::allow_ticket_issuer(&issuer);
 		let mut ticket = CertifiedVoteTicket {
 			nullifier: [9u8; 32],
 			level: 3,
@@ -251,6 +252,7 @@ mod benchmarks {
 		let trusted: T::AccountId = account("trusted", 0, 0);
 		let truster_signature = hybrid_trust_proof::<T>(&public, &truster, &trusted);
 		let (issuer_public, issuer) = key::<T>();
+		T::BenchmarkHelper::allow_ticket_issuer(&issuer);
 		let mut ticket = CertifiedTrustTicket {
 			nullifier: [8u8; 32],
 			level: 3,
@@ -388,6 +390,126 @@ mod benchmarks {
 		#[extrinsic_call]
 		_(RawOrigin::Root, who.clone());
 		assert!(!Attesters::<T>::contains_key(&who));
+	}
+
+
+	#[benchmark]
+	fn record_vote_by_app() {
+		let who = attester::<T>();
+		register::<T>(&who, [1; 16]);
+		let (_public, voter) = key::<T>();
+		let commitment = [7u8; 32];
+		#[extrinsic_call]
+		_(RawOrigin::Signed(who), [1; 16], voter.clone(), commitment, VoteKind::Direct);
+		assert!(Votes::<T>::contains_key([1; 16], &voter));
+	}
+
+	#[benchmark]
+	fn record_certified_vote_by_app() {
+		let who = attester::<T>();
+		register::<T>(&who, [1; 16]);
+		let (_public, voter) = key::<T>();
+		let commitment = [7u8; 32];
+		let (issuer_public, issuer) = key::<T>();
+		T::BenchmarkHelper::allow_ticket_issuer(&issuer);
+		let mut ticket = CertifiedVoteTicket {
+			nullifier: [9u8; 32],
+			level: 3,
+			over_18: true,
+			attester: issuer.clone(),
+			counts_as_national: false,
+			gateway_id: 0,
+			nonce: 0,
+			expires_at: Pallet::<T>::now().saturating_add(3_600_000),
+			signature: UserProof::Classic(sign::<T>(&issuer_public, b"x")),
+		};
+		ticket.signature = hybrid_ticket_proof::<T>(
+			&issuer_public,
+			&[],
+			|pk| Pallet::<T>::certified_vote_ticket_payload_hybrid(&[1; 16], &voter, &ticket, pk),
+		);
+		#[extrinsic_call]
+		_(RawOrigin::Signed(who), [1; 16], voter.clone(), commitment, VoteKind::Direct, ticket);
+		assert!(Votes::<T>::contains_key([1; 16], &voter));
+	}
+
+	#[benchmark]
+	fn record_trust_by_app() {
+		let who = attester::<T>();
+		let (_public, truster) = key::<T>();
+		let trusted: T::AccountId = account("trusted", 0, 0);
+		#[extrinsic_call]
+		_(RawOrigin::Signed(who), truster.clone(), trusted.clone(), 1, TrustAction::Give, 0);
+		assert_eq!(TrustReceived::<T>::get(&trusted), 1);
+	}
+
+	#[benchmark]
+	fn record_certified_trust_by_app() {
+		let who = attester::<T>();
+		let (_public, truster) = key::<T>();
+		let trusted: T::AccountId = account("trusted", 0, 0);
+		let (issuer_public, issuer) = key::<T>();
+		T::BenchmarkHelper::allow_ticket_issuer(&issuer);
+		let mut ticket = CertifiedTrustTicket {
+			nullifier: [8u8; 32],
+			level: 3,
+			over_18: true,
+			attester: issuer.clone(),
+			gateway_id: 0,
+			nonce: 0,
+			expires_at: Pallet::<T>::now().saturating_add(3_600_000),
+			signature: UserProof::Classic(sign::<T>(&issuer_public, b"x")),
+		};
+		ticket.signature = hybrid_ticket_proof::<T>(
+			&issuer_public,
+			&[],
+			|pk| Pallet::<T>::certified_trust_ticket_payload_hybrid(&truster, &trusted, 1, &ticket, pk),
+		);
+		#[extrinsic_call]
+		_(
+			RawOrigin::Signed(who),
+			truster.clone(),
+			trusted.clone(),
+			1,
+			TrustAction::Give,
+			0,
+			Some(ticket),
+		);
+		assert_eq!(TrustReceived::<T>::get(&trusted), 1);
+	}
+
+	#[benchmark]
+	fn set_decision_requirements() {
+		let who = attester::<T>();
+		register::<T>(&who, [1; 16]);
+		#[extrinsic_call]
+		_(RawOrigin::Signed(who), [1; 16], Some(1), false);
+		assert_eq!(DecisionRulesOf::<T>::get([1; 16]).map(|r| r.min_kyc_level), Some(Some(1)));
+	}
+
+	#[benchmark]
+	fn change_ends_at() {
+		let who = attester::<T>();
+		register::<T>(&who, [1; 16]);
+		let later = ends::<T>().saturating_add(1);
+		#[extrinsic_call]
+		_(RawOrigin::Signed(who), [1; 16], later);
+		assert_eq!(DecisionRulesOf::<T>::get([1; 16]).and_then(|r| r.ends_at), Some(later));
+	}
+
+	#[benchmark]
+	fn seed_catalog_batch(l: Linear<1, 50>) {
+		CatalogSeedCursor::<T>::put(0);
+		#[extrinsic_call]
+		_(RawOrigin::Root, l);
+		assert!(CatalogSeedCursor::<T>::get() > 0);
+	}
+
+	#[benchmark]
+	fn set_hybrid_required() {
+		#[extrinsic_call]
+		_(RawOrigin::Root, true);
+		assert!(HybridRequired::<T>::get());
 	}
 
 	impl_benchmark_test_suite!(Pallet, crate::mock::new_test_ext(), crate::mock::Test);

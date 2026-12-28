@@ -116,6 +116,7 @@ impl pallet_identity::Config for LedgerTest {
 	type AppDeposit = AppDeposit;
 	type MaxGatewayNameLen = MaxGatewayNameLen;
 	type MaxAppVersionLen = MaxAppVersionLen;
+	type BenchmarkHelper = ();
 }
 
 impl pallet_coali_ledger::Config for LedgerTest {
@@ -137,6 +138,7 @@ impl pallet_coali_ledger::Config for LedgerTest {
 	type CertifiedTicketPq = ();
 	type MaxTicketTtl = frame_support::traits::ConstU64<86_400_000>;
 	type ThreeV = FuzzThreeV;
+	type BenchmarkHelper = ();
 	type WeightInfo = ();
 }
 
@@ -154,7 +156,7 @@ impl pallet_coali_ledger::ThreeVLookup<AccountId32> for FuzzThreeV {
 	fn gateway_id_of(key: &AccountId32) -> Option<u32> {
 		pallet_identity::Pallet::<LedgerTest>::approved_gateway_of(key)
 	}
-	fn person_sign_version(app: &AccountId32) -> Option<alloc::vec::Vec<u8>> {
+	fn person_sign_version(app: &AccountId32) -> Option<std::vec::Vec<u8>> {
 		pallet_identity::Pallet::<LedgerTest>::person_sign_cert(app).map(|c| c.version.into_inner())
 	}
 }

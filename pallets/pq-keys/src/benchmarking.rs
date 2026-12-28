@@ -4,7 +4,7 @@ use super::*;
 use crate::Pallet as PqKeysPallet;
 use frame_benchmarking::v2::*;
 use frame_system::RawOrigin;
-use sp_core::sr25519;
+use sp_core::{sr25519, Pair};
 
 const SEED: u32 = 0;
 

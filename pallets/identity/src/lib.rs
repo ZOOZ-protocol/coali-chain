@@ -17,6 +17,9 @@ mod mock;
 #[cfg(test)]
 mod tests;
 
+#[cfg(feature = "runtime-benchmarks")]
+mod benchmarking;
+
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use frame_support::pallet_prelude::*;
 use scale_info::TypeInfo;
@@ -106,7 +109,7 @@ pub struct AppPersonSignCert<MaxVersionLen: Get<u32>> {
 pub mod pallet {
 	use super::*;
 	use frame_support::traits::{
-		fungible::{Inspect, MutateHold},
+		fungible::{Inspect, Mutate, MutateHold},
 		tokens::Precision,
 		Contains, UnixTime,
 	};
@@ -138,6 +141,7 @@ pub mod pallet {
 		#[pallet::constant]
 		type MaxKycDuration: Get<u64>;
 		type Currency: Inspect<Self::AccountId>
+			+ Mutate<Self::AccountId>
 			+ MutateHold<Self::AccountId, Reason = Self::RuntimeHoldReason>;
 		type RuntimeHoldReason: From<HoldReason>;
 		/// Initial `register_app` deposit. The live amount is [`AppDepositAmount`].
@@ -147,6 +151,16 @@ pub mod pallet {
 		type MaxGatewayNameLen: Get<u32>;
 		#[pallet::constant]
 		type MaxAppVersionLen: Get<u32>;
+		type BenchmarkHelper: BenchmarkHelper<Self::AccountId>;
+	}
+
+	/// Lets a benchmark mark an account as an identity attester.
+	pub trait BenchmarkHelper<AccountId> {
+		fn allow_identity_attester(who: &AccountId);
+	}
+
+	impl<AccountId> BenchmarkHelper<AccountId> for () {
+		fn allow_identity_attester(_who: &AccountId) {}
 	}
 
 	/// Balance held by `register_app`.
@@ -302,12 +316,10 @@ pub mod pallet {
 		BadAppVersion,
 	}
 
-	const BASE: u64 = 20_000_000;
-
 	#[pallet::call]
 	impl<T: Config> Pallet<T> {
 		#[pallet::call_index(0)]
-		#[pallet::weight(Weight::from_parts(BASE, 2_000).saturating_add(T::DbWeight::get().writes(2)))]
+		#[pallet::weight(Weight::from_parts(45_000_000, 2_000).saturating_add(T::DbWeight::get().reads_writes(3, 3)))]
 		pub fn register_app(
 			origin: OriginFor<T>,
 			company: BoundedVec<u8, T::MaxCompanyLen>,
@@ -340,7 +352,7 @@ pub mod pallet {
 		}
 
 		#[pallet::call_index(1)]
-		#[pallet::weight(Weight::from_parts(BASE, 2_000).saturating_add(T::DbWeight::get().reads_writes(2, 2)))]
+		#[pallet::weight(Weight::from_parts(63_000_000, 2_000).saturating_add(T::DbWeight::get().reads_writes(5, 3)))]
 		pub fn set_app_attester(
 			origin: OriginFor<T>,
 			app_id: u32,
@@ -393,7 +405,7 @@ pub mod pallet {
 		}
 
 		#[pallet::call_index(2)]
-		#[pallet::weight(Weight::from_parts(BASE, 1_000).saturating_add(T::DbWeight::get().reads_writes(1, 1)))]
+		#[pallet::weight(Weight::from_parts(10_000_000, 1_000).saturating_add(T::DbWeight::get().reads_writes(1, 1)))]
 		pub fn set_app_status(origin: OriginFor<T>, app_id: u32, status: AppStatus) -> DispatchResult {
 			T::AdminOrigin::ensure_origin(origin)?;
 			Apps::<T>::try_mutate(app_id, |maybe| {
@@ -406,7 +418,7 @@ pub mod pallet {
 		}
 
 		#[pallet::call_index(3)]
-		#[pallet::weight(Weight::from_parts(BASE, 1_000).saturating_add(T::DbWeight::get().reads_writes(1, 1)))]
+		#[pallet::weight(Weight::from_parts(10_000_000, 1_000).saturating_add(T::DbWeight::get().reads_writes(1, 1)))]
 		pub fn set_app_kyb(origin: OriginFor<T>, app_id: u32, kyb: KybStatus) -> DispatchResult {
 			T::AdminOrigin::ensure_origin(origin)?;
 			Apps::<T>::try_mutate(app_id, |maybe| {
@@ -419,7 +431,7 @@ pub mod pallet {
 		}
 
 		#[pallet::call_index(4)]
-		#[pallet::weight(Weight::from_parts(BASE, 1_000).saturating_add(T::DbWeight::get().reads_writes(1, 1)))]
+		#[pallet::weight(Weight::from_parts(9_000_000, 1_000).saturating_add(T::DbWeight::get().reads_writes(1, 1)))]
 		pub fn set_app_identity_attester_approved(
 			origin: OriginFor<T>,
 			app_id: u32,
@@ -439,7 +451,7 @@ pub mod pallet {
 		/// and does not write `proofOfTrust.Verified`. The chain does not check duplicates.
 		/// A new write from the same app replaces that app's previous attestation.
 		#[pallet::call_index(5)]
-		#[pallet::weight(Weight::from_parts(BASE * 3, 4_000).saturating_add(T::DbWeight::get().reads_writes(4, 3)))]
+		#[pallet::weight(Weight::from_parts(32_000_000, 4_000).saturating_add(T::DbWeight::get().reads_writes(5, 2)))]
 		pub fn attest_kyc(
 			origin: OriginFor<T>,
 			kyc_address: T::AccountId,
@@ -506,7 +518,7 @@ pub mod pallet {
 		/// for the same app, or the current foundation gateway, may revoke the
 		/// record written by the replaced key.
 		#[pallet::call_index(6)]
-		#[pallet::weight(Weight::from_parts(BASE * 2, 3_000).saturating_add(T::DbWeight::get().reads_writes(3, 2)))]
+		#[pallet::weight(Weight::from_parts(19_000_000, 3_000).saturating_add(T::DbWeight::get().reads_writes(2, 1)))]
 		pub fn revoke_kyc(
 			origin: OriginFor<T>,
 			kyc_address: T::AccountId,
@@ -522,7 +534,7 @@ pub mod pallet {
 		}
 
 		#[pallet::call_index(7)]
-		#[pallet::weight(Weight::from_parts(BASE * 2, 3_000).saturating_add(T::DbWeight::get().reads_writes(2, 2)))]
+		#[pallet::weight(Weight::from_parts(14_000_000, 3_000).saturating_add(T::DbWeight::get().reads_writes(1, 1)))]
 		pub fn force_revoke_kyc(
 			origin: OriginFor<T>,
 			kyc_address: T::AccountId,
@@ -542,7 +554,7 @@ pub mod pallet {
 		/// The KYC sub-address holder erases every attestation on that address.
 		/// Votes and trusts already written stay; they are not linked back here.
 		#[pallet::call_index(8)]
-		#[pallet::weight(Weight::from_parts(BASE * 2, 3_000).saturating_add(T::DbWeight::get().reads_writes(1, 2)))]
+		#[pallet::weight(Weight::from_parts(10_000_000, 3_000).saturating_add(T::DbWeight::get().reads_writes(1, 1)))]
 		pub fn erase_kyc(origin: OriginFor<T>) -> DispatchResult {
 			let kyc_address = ensure_signed(origin)?;
 			ensure!(!KycAttestations::<T>::get(&kyc_address).is_empty(), Error::<T>::UnknownKyc);
@@ -554,7 +566,7 @@ pub mod pallet {
 
 		/// Anyone may drop an attestation whose document expiry has passed.
 		#[pallet::call_index(9)]
-		#[pallet::weight(Weight::from_parts(BASE, 2_000).saturating_add(T::DbWeight::get().reads_writes(2, 2)))]
+		#[pallet::weight(Weight::from_parts(20_000_000, 2_000).saturating_add(T::DbWeight::get().reads_writes(2, 1)))]
 		pub fn expire_kyc(
 			origin: OriginFor<T>,
 			kyc_address: T::AccountId,
@@ -572,7 +584,7 @@ pub mod pallet {
 		/// held on the still-open record. Certification does not return the deposit.
 		/// KYC written by this app stay on chain, occupy no slot, and can be purged.
 		#[pallet::call_index(10)]
-		#[pallet::weight(Weight::from_parts(BASE, 2_000).saturating_add(T::DbWeight::get().reads_writes(2, 3)))]
+		#[pallet::weight(Weight::from_parts(43_000_000, 2_000).saturating_add(T::DbWeight::get().reads_writes(2, 2)))]
 		pub fn close_app(origin: OriginFor<T>, app_id: u32) -> DispatchResult {
 			let who = ensure_signed(origin)?;
 			let app = Apps::<T>::get(app_id).ok_or(Error::<T>::UnknownApp)?;
@@ -591,7 +603,7 @@ pub mod pallet {
 
 		/// Foundation frees an attester address, including after a squat or a suspension.
 		#[pallet::call_index(11)]
-		#[pallet::weight(Weight::from_parts(BASE, 2_000).saturating_add(T::DbWeight::get().reads_writes(2, 2)))]
+		#[pallet::weight(Weight::from_parts(17_000_000, 2_000).saturating_add(T::DbWeight::get().reads_writes(3, 3)))]
 		pub fn release_app_attester(origin: OriginFor<T>, attester: T::AccountId) -> DispatchResult {
 			T::AdminOrigin::ensure_origin(origin)?;
 			let app_id = AppOfAttester::<T>::take(&attester).ok_or(Error::<T>::UnknownAttester)?;
@@ -610,7 +622,7 @@ pub mod pallet {
 		/// Foundation removes every KYC on `kyc_address` written by a suspended
 		/// or closed app.
 		#[pallet::call_index(12)]
-		#[pallet::weight(Weight::from_parts(BASE * 2, 3_000).saturating_add(T::DbWeight::get().reads_writes(2, 2)))]
+		#[pallet::weight(Weight::from_parts(16_000_000, 3_000).saturating_add(T::DbWeight::get().reads_writes(2, 1)))]
 		pub fn purge_suspended_kyc(
 			origin: OriginFor<T>,
 			kyc_address: T::AccountId,
@@ -640,7 +652,7 @@ pub mod pallet {
 		/// Foundation sets the deposit required of apps registered after this call.
 		/// Existing apps keep the amount held at their registration.
 		#[pallet::call_index(13)]
-		#[pallet::weight(Weight::from_parts(BASE, 1_000).saturating_add(T::DbWeight::get().writes(1)))]
+		#[pallet::weight(Weight::from_parts(5_000_000, 1_000).saturating_add(T::DbWeight::get().writes(1)))]
 		pub fn set_app_deposit(origin: OriginFor<T>, amount: BalanceOf<T>) -> DispatchResult {
 			T::AdminOrigin::ensure_origin(origin)?;
 			AppDepositAmount::<T>::put(amount);
@@ -651,7 +663,7 @@ pub mod pallet {
 		/// Foundation approves a KYC gateway and stores its public name on chain.
 		/// Id `0` is reserved. The ZOOZ key is never published to another gateway.
 		#[pallet::call_index(14)]
-		#[pallet::weight(Weight::from_parts(BASE, 2_000).saturating_add(T::DbWeight::get().reads_writes(2, 2)))]
+		#[pallet::weight(Weight::from_parts(11_000_000, 2_000).saturating_add(T::DbWeight::get().reads_writes(2, 2)))]
 		pub fn approve_kyc_gateway(
 			origin: OriginFor<T>,
 			id: u32,
@@ -676,7 +688,7 @@ pub mod pallet {
 
 		/// Foundation rotates a gateway signing key. The previous key stops issuing tickets.
 		#[pallet::call_index(15)]
-		#[pallet::weight(Weight::from_parts(BASE, 2_000).saturating_add(T::DbWeight::get().reads_writes(2, 3)))]
+		#[pallet::weight(Weight::from_parts(15_000_000, 2_000).saturating_add(T::DbWeight::get().reads_writes(2, 3)))]
 		pub fn set_kyc_gateway_key(
 			origin: OriginFor<T>,
 			id: u32,
@@ -698,7 +710,7 @@ pub mod pallet {
 
 		/// Foundation withdraws a gateway. Its later tickets are refused.
 		#[pallet::call_index(16)]
-		#[pallet::weight(Weight::from_parts(BASE, 2_000).saturating_add(T::DbWeight::get().reads_writes(1, 2)))]
+		#[pallet::weight(Weight::from_parts(11_000_000, 2_000).saturating_add(T::DbWeight::get().reads_writes(1, 2)))]
 		pub fn withdraw_kyc_gateway(origin: OriginFor<T>, id: u32) -> DispatchResult {
 			T::AdminOrigin::ensure_origin(origin)?;
 			let mut gateway = KycGateways::<T>::get(id).ok_or(Error::<T>::UnknownGateway)?;
@@ -713,7 +725,7 @@ pub mod pallet {
 		/// Foundation certifies that ZOOZ read this app version and that the app
 		/// never keeps the user's private key.
 		#[pallet::call_index(17)]
-		#[pallet::weight(Weight::from_parts(BASE, 2_000).saturating_add(T::DbWeight::get().writes(1)))]
+		#[pallet::weight(Weight::from_parts(6_000_000, 2_000).saturating_add(T::DbWeight::get().writes(1)))]
 		pub fn certify_app_person_sign(
 			origin: OriginFor<T>,
 			attester: T::AccountId,
@@ -733,7 +745,7 @@ pub mod pallet {
 
 		/// Foundation withdraws the person-sign certification. The third V turns grey.
 		#[pallet::call_index(18)]
-		#[pallet::weight(Weight::from_parts(BASE, 1_000).saturating_add(T::DbWeight::get().writes(1)))]
+		#[pallet::weight(Weight::from_parts(6_000_000, 1_000).saturating_add(T::DbWeight::get().writes(1)))]
 		pub fn withdraw_app_person_sign(
 			origin: OriginFor<T>,
 			attester: T::AccountId,

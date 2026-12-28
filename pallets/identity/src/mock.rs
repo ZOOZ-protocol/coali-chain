@@ -1,4 +1,5 @@
 use crate as pallet_identity;
+use alloc::vec::Vec;
 use frame_support::{
 	derive_impl, parameter_types,
 	traits::{ConstU128, Contains},
@@ -129,12 +130,24 @@ pub fn kyc_b() -> AccountId32 {
 
 parameter_types! {
 	pub static CurrentGateway: AccountId32 = gateway();
+	pub static ExtraIdentityAttesters: Vec<AccountId32> = vec![];
 }
 
 pub struct GatewayAttesters;
 impl Contains<AccountId32> for GatewayAttesters {
 	fn contains(who: &AccountId32) -> bool {
-		*who == CurrentGateway::get()
+		*who == CurrentGateway::get() || ExtraIdentityAttesters::get().iter().any(|x| x == who)
+	}
+}
+
+pub struct MockBenchmarkHelper;
+impl pallet_identity::BenchmarkHelper<AccountId32> for MockBenchmarkHelper {
+	fn allow_identity_attester(who: &AccountId32) {
+		ExtraIdentityAttesters::mutate(|v| {
+			if !v.iter().any(|x| x == who) {
+				v.push(who.clone());
+			}
+		});
 	}
 }
 
@@ -158,6 +171,7 @@ impl pallet_identity::Config for Test {
 	type AppDeposit = AppDeposit;
 	type MaxGatewayNameLen = MaxGatewayNameLen;
 	type MaxAppVersionLen = MaxAppVersionLen;
+	type BenchmarkHelper = MockBenchmarkHelper;
 }
 
 pub fn consent_expiry() -> u64 {
@@ -209,6 +223,7 @@ pub fn new_test_ext() -> sp_io::TestExternalities {
 	.assimilate_storage(&mut storage)
 	.unwrap();
 	let mut ext: sp_io::TestExternalities = storage.into();
+	ext.register_extension(sp_keystore::KeystoreExt::new(sp_keystore::testing::MemoryKeystore::new()));
 	ext.execute_with(|| {
 		System::set_block_number(1);
 		set_now(START);

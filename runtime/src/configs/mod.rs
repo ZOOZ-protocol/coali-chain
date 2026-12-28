@@ -361,7 +361,15 @@ impl pallet_coali_ledger::Config for Runtime {
 	type CertifiedTicketPq = RuntimeTicketPq;
 	type MaxTicketTtl = ConstU64<{ 24 * 3_600 * 1_000 }>;
 	type ThreeV = RuntimeThreeV;
+	type BenchmarkHelper = RuntimeBenchmarkHelper;
 	type WeightInfo = pallet_coali_ledger::weights::Margin<pallet_coali_ledger::weights::SubstrateWeight<Runtime>, 3>;
+}
+
+pub struct RuntimeBenchmarkHelper;
+impl pallet_coali_ledger::BenchmarkHelper<AccountId> for RuntimeBenchmarkHelper {
+	fn allow_ticket_issuer(who: &AccountId) {
+		pallet_proof_of_trust::IdentityAttesters::<Runtime>::insert(who, ());
+	}
 }
 
 pub struct RuntimeThreeV;
@@ -462,6 +470,14 @@ impl pallet_identity::Config for Runtime {
 	type AppDeposit = IdentityAppDeposit;
 	type MaxGatewayNameLen = IdentityMaxGatewayNameLen;
 	type MaxAppVersionLen = IdentityMaxAppVersionLen;
+	type BenchmarkHelper = IdentityBenchmarkHelper;
+}
+
+pub struct IdentityBenchmarkHelper;
+impl pallet_identity::BenchmarkHelper<AccountId> for IdentityBenchmarkHelper {
+	fn allow_identity_attester(who: &AccountId) {
+		pallet_proof_of_trust::IdentityAttesters::<Runtime>::insert(who, ());
+	}
 }
 
 impl pallet_pq_keys::Config for Runtime {

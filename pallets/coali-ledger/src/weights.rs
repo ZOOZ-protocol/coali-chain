@@ -69,6 +69,14 @@ pub trait WeightInfo {
 	fn add_attester() -> Weight;
 	fn remove_attester() -> Weight;
 	fn set_electorate() -> Weight;
+	fn record_vote_by_app() -> Weight;
+	fn record_certified_vote_by_app() -> Weight;
+	fn record_trust_by_app() -> Weight;
+	fn record_certified_trust_by_app() -> Weight;
+	fn set_decision_requirements() -> Weight;
+	fn change_ends_at() -> Weight;
+	fn seed_catalog_batch(l: u32, ) -> Weight;
+	fn set_hybrid_required() -> Weight;
 }
 
 /// Weights for `pallet_coali_ledger` using the Substrate node and recommended hardware.
@@ -120,7 +128,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		//  Estimated: `3582`
 		// Minimum execution time: 255_000_000 picoseconds.
 		// Hybrid (sr25519 + ML-DSA-65); wasmtime compiled, 2026-12-03.
-		Weight::from_parts(276_000_000, 3582)
+		Weight::from_parts(277_000_000, 3582)
 			.saturating_add(T::DbWeight::get().reads(7_u64))
 			.saturating_add(T::DbWeight::get().writes(3_u64))
 	}
@@ -156,20 +164,20 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		//  Estimated: `3581`
 		// Minimum execution time: 285_000_000 picoseconds.
 		// Hybrid path including quota / change-period storage; wasmtime compiled, 2026-12-03.
-		Weight::from_parts(300_000_000, 3581)
-			.saturating_add(T::DbWeight::get().reads(13_u64))
-			.saturating_add(T::DbWeight::get().writes(9_u64))
+		Weight::from_parts(306_000_000, 3581)
+			.saturating_add(T::DbWeight::get().reads(14_u64))
+			.saturating_add(T::DbWeight::get().writes(10_u64))
 	}
 	fn record_certified_vote() -> Weight {
-		// Placeholder until the dedicated benchmark is written into this file.
-		Weight::from_parts(552_000_000, 3582)
-			.saturating_add(T::DbWeight::get().reads(10_u64))
+		// Hybrid voter proof plus hybrid ticket; wasmtime compiled, 2026-12-28.
+		Weight::from_parts(570_000_000, 3582)
+			.saturating_add(T::DbWeight::get().reads(18_u64))
 			.saturating_add(T::DbWeight::get().writes(6_u64))
 	}
 	fn record_certified_trust() -> Weight {
-		// Placeholder until the dedicated benchmark is written into this file.
-		Weight::from_parts(600_000_000, 3581)
-			.saturating_add(T::DbWeight::get().reads(16_u64))
+		// Hybrid truster proof plus hybrid ticket; wasmtime compiled, 2026-12-28.
+		Weight::from_parts(579_000_000, 3581)
+			.saturating_add(T::DbWeight::get().reads(22_u64))
 			.saturating_add(T::DbWeight::get().writes(12_u64))
 	}
 	/// Storage: `CoaliLedger::Attesters` (r:1 w:0)
@@ -274,7 +282,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 		//  Measured:  `327`
 		//  Estimated: `3570`
 		// Minimum execution time: 22_000_000 picoseconds.
-		Weight::from_parts(25_000_000, 3570)
+		Weight::from_parts(28_000_000, 3570)
 			.saturating_add(T::DbWeight::get().reads(6_u64))
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
@@ -344,6 +352,55 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	fn set_electorate() -> Weight {
 		Weight::from_parts(20_000_000, 3_000).saturating_add(T::DbWeight::get().reads_writes(1, 1))
 	}
+	fn record_vote_by_app() -> Weight {
+		// Measured 2026-12-28, wasmtime compiled.
+		Weight::from_parts(37000000, 3582)
+			.saturating_add(T::DbWeight::get().reads(7_u64))
+			.saturating_add(T::DbWeight::get().writes(3_u64))
+	}
+	fn record_certified_vote_by_app() -> Weight {
+		// Measured 2026-12-28, wasmtime compiled.
+		Weight::from_parts(324000000, 3582)
+			.saturating_add(T::DbWeight::get().reads(18_u64))
+			.saturating_add(T::DbWeight::get().writes(6_u64))
+	}
+	fn record_trust_by_app() -> Weight {
+		// Measured 2026-12-28, wasmtime compiled.
+		Weight::from_parts(64000000, 3581)
+			.saturating_add(T::DbWeight::get().reads(14_u64))
+			.saturating_add(T::DbWeight::get().writes(10_u64))
+	}
+	fn record_certified_trust_by_app() -> Weight {
+		// Measured 2026-12-28, wasmtime compiled.
+		Weight::from_parts(339000000, 3581)
+			.saturating_add(T::DbWeight::get().reads(21_u64))
+			.saturating_add(T::DbWeight::get().writes(12_u64))
+	}
+	fn set_decision_requirements() -> Weight {
+		// Measured 2026-12-28, wasmtime compiled.
+		Weight::from_parts(20000000, 3570)
+			.saturating_add(T::DbWeight::get().reads(4_u64))
+			.saturating_add(T::DbWeight::get().writes(1_u64))
+	}
+	fn change_ends_at() -> Weight {
+		// Measured 2026-12-28, wasmtime compiled.
+		Weight::from_parts(30000000, 3570)
+			.saturating_add(T::DbWeight::get().reads(6_u64))
+			.saturating_add(T::DbWeight::get().writes(1_u64))
+	}
+	fn seed_catalog_batch(l: u32, ) -> Weight {
+		// Measured 2026-12-28: catalog already present, one read per inspected id.
+		Weight::from_parts(14_000_000, 4329)
+			.saturating_add(Weight::from_parts(4_142_000, 523).saturating_mul(l.into()))
+			.saturating_add(T::DbWeight::get().reads(1_u64))
+			.saturating_add(T::DbWeight::get().reads((1_u64).saturating_mul(l.into())))
+			.saturating_add(T::DbWeight::get().writes(1_u64))
+	}
+	fn set_hybrid_required() -> Weight {
+		// Measured 2026-12-28.
+		Weight::from_parts(4_000_000, 496)
+			.saturating_add(T::DbWeight::get().writes(1_u64))
+	}
 }
 
 // For backwards compatibility and tests.
@@ -394,7 +451,7 @@ impl WeightInfo for () {
 		//  Estimated: `3582`
 		// Minimum execution time: 255_000_000 picoseconds.
 		// Hybrid (sr25519 + ML-DSA-65); wasmtime compiled, 2026-12-03.
-		Weight::from_parts(276_000_000, 3582)
+		Weight::from_parts(277_000_000, 3582)
 			.saturating_add(RocksDbWeight::get().reads(7_u64))
 			.saturating_add(RocksDbWeight::get().writes(3_u64))
 	}
@@ -430,18 +487,18 @@ impl WeightInfo for () {
 		//  Estimated: `3581`
 		// Minimum execution time: 285_000_000 picoseconds.
 		// Hybrid path including quota / change-period storage; wasmtime compiled, 2026-12-03.
-		Weight::from_parts(300_000_000, 3581)
-			.saturating_add(RocksDbWeight::get().reads(13_u64))
-			.saturating_add(RocksDbWeight::get().writes(9_u64))
+		Weight::from_parts(306_000_000, 3581)
+			.saturating_add(RocksDbWeight::get().reads(14_u64))
+			.saturating_add(RocksDbWeight::get().writes(10_u64))
 	}
 	fn record_certified_vote() -> Weight {
-		Weight::from_parts(552_000_000, 3582)
-			.saturating_add(RocksDbWeight::get().reads(10_u64))
+		Weight::from_parts(570_000_000, 3582)
+			.saturating_add(RocksDbWeight::get().reads(18_u64))
 			.saturating_add(RocksDbWeight::get().writes(6_u64))
 	}
 	fn record_certified_trust() -> Weight {
-		Weight::from_parts(600_000_000, 3581)
-			.saturating_add(RocksDbWeight::get().reads(16_u64))
+		Weight::from_parts(579_000_000, 3581)
+			.saturating_add(RocksDbWeight::get().reads(22_u64))
 			.saturating_add(RocksDbWeight::get().writes(12_u64))
 	}
 	/// Storage: `CoaliLedger::Attesters` (r:1 w:0)
@@ -546,7 +603,7 @@ impl WeightInfo for () {
 		//  Measured:  `327`
 		//  Estimated: `3570`
 		// Minimum execution time: 22_000_000 picoseconds.
-		Weight::from_parts(25_000_000, 3570)
+		Weight::from_parts(28_000_000, 3570)
 			.saturating_add(RocksDbWeight::get().reads(6_u64))
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
 	}
@@ -615,6 +672,54 @@ impl WeightInfo for () {
 	fn set_electorate() -> Weight {
 		Weight::from_parts(20_000_000, 3_000).saturating_add(RocksDbWeight::get().reads_writes(1, 1))
 	}
+	fn record_vote_by_app() -> Weight {
+		// Measured 2026-12-28, wasmtime compiled.
+		Weight::from_parts(37000000, 3582)
+			.saturating_add(RocksDbWeight::get().reads(7_u64))
+			.saturating_add(RocksDbWeight::get().writes(3_u64))
+	}
+	fn record_certified_vote_by_app() -> Weight {
+		// Measured 2026-12-28, wasmtime compiled.
+		Weight::from_parts(324000000, 3582)
+			.saturating_add(RocksDbWeight::get().reads(18_u64))
+			.saturating_add(RocksDbWeight::get().writes(6_u64))
+	}
+	fn record_trust_by_app() -> Weight {
+		// Measured 2026-12-28, wasmtime compiled.
+		Weight::from_parts(64000000, 3581)
+			.saturating_add(RocksDbWeight::get().reads(14_u64))
+			.saturating_add(RocksDbWeight::get().writes(10_u64))
+	}
+	fn record_certified_trust_by_app() -> Weight {
+		// Measured 2026-12-28, wasmtime compiled.
+		Weight::from_parts(339000000, 3581)
+			.saturating_add(RocksDbWeight::get().reads(21_u64))
+			.saturating_add(RocksDbWeight::get().writes(12_u64))
+	}
+	fn set_decision_requirements() -> Weight {
+		// Measured 2026-12-28, wasmtime compiled.
+		Weight::from_parts(20000000, 3570)
+			.saturating_add(RocksDbWeight::get().reads(4_u64))
+			.saturating_add(RocksDbWeight::get().writes(1_u64))
+	}
+	fn change_ends_at() -> Weight {
+		// Measured 2026-12-28, wasmtime compiled.
+		Weight::from_parts(30000000, 3570)
+			.saturating_add(RocksDbWeight::get().reads(6_u64))
+			.saturating_add(RocksDbWeight::get().writes(1_u64))
+	}
+	fn seed_catalog_batch(l: u32, ) -> Weight {
+		// Measured 2026-12-28: catalog already present, one read per inspected id.
+		Weight::from_parts(14_000_000, 4329)
+			.saturating_add(Weight::from_parts(4_142_000, 523).saturating_mul(l.into()))
+			.saturating_add(RocksDbWeight::get().reads(1_u64))
+			.saturating_add(RocksDbWeight::get().reads((1_u64).saturating_mul(l.into())))
+			.saturating_add(RocksDbWeight::get().writes(1_u64))
+	}
+	fn set_hybrid_required() -> Weight {
+		Weight::from_parts(4_000_000, 496)
+			.saturating_add(RocksDbWeight::get().writes(1_u64))
+	}
 }
 
 /// `W` with its execution time multiplied by `N`: the benchmarks above were measured on a
@@ -649,13 +754,13 @@ impl<W: WeightInfo, const N: u64> WeightInfo for Margin<W, N> {
 	/// than a vote. `MaxTrustsPerBlock` (32 per attester) and the 15% block quota bound how
 	/// many of those writes a block can actually hold.
 	fn record_trust() -> Weight {
-		scale_cpu::<N>(W::record_trust(), 13, 9)
+		scale_cpu::<N>(W::record_trust(), 14, 10)
 	}
 	fn record_certified_vote() -> Weight {
-		scale_cpu::<N>(W::record_certified_vote(), 10, 6)
+		scale_cpu::<N>(W::record_certified_vote(), 18, 6)
 	}
 	fn record_certified_trust() -> Weight {
-		scale_cpu::<N>(W::record_certified_trust(), 16, 12)
+		scale_cpu::<N>(W::record_certified_trust(), 22, 12)
 	}
 	fn publish_snapshot(l: u32) -> Weight {
 		scale_cpu::<N>(W::publish_snapshot(l), 5, 4)
@@ -680,6 +785,30 @@ impl<W: WeightInfo, const N: u64> WeightInfo for Margin<W, N> {
 	}
 	fn set_rules() -> Weight {
 		scale_cpu::<N>(W::set_rules(), 6, 1)
+	}
+	fn record_vote_by_app() -> Weight {
+		scale_cpu::<N>(W::record_vote_by_app(), 7, 3)
+	}
+	fn record_certified_vote_by_app() -> Weight {
+		scale_cpu::<N>(W::record_certified_vote_by_app(), 18, 6)
+	}
+	fn record_trust_by_app() -> Weight {
+		scale_cpu::<N>(W::record_trust_by_app(), 14, 10)
+	}
+	fn record_certified_trust_by_app() -> Weight {
+		scale_cpu::<N>(W::record_certified_trust_by_app(), 21, 12)
+	}
+	fn set_decision_requirements() -> Weight {
+		scale_cpu::<N>(W::set_decision_requirements(), 4, 1)
+	}
+	fn change_ends_at() -> Weight {
+		scale_cpu::<N>(W::change_ends_at(), 6, 1)
+	}
+	fn seed_catalog_batch(l: u32) -> Weight {
+		scale_cpu::<N>(W::seed_catalog_batch(l), 1u64.saturating_add(u64::from(l)), 1)
+	}
+	fn set_hybrid_required() -> Weight {
+		scale_cpu::<N>(W::set_hybrid_required(), 0, 1)
 	}
 	fn reveal_votes(n: u32) -> Weight {
 		let reads = 21u64.saturating_add(2u64.saturating_mul(n.into()));

@@ -32,4 +32,5 @@ frame_benchmarking::define_benchmarks!(
 	[pallet_sudo, Sudo]
 	[pallet_coali_ledger, CoaliLedger]
 	[pallet_pq_keys, PqKeys]
+	[pallet_identity, Identity]
 );
