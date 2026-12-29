@@ -186,7 +186,9 @@ impl_runtime_apis! {
 		) -> pallet_transaction_payment_rpc_runtime_api::RuntimeDispatchInfo<Balance> {
 			let pq = if uxt.is_bare() { 0 } else { super::extrinsic_pq_bytes(&uxt) };
 			let call = uxt.function.clone();
-			let dispatch = frame_support::dispatch::GetDispatchInfo::get_dispatch_info(&call);
+			// Charge bills the signed extrinsic, including extension weights. A call-only
+			// dispatch info underquotes `paymentInfo` against the amount actually withdrawn.
+			let dispatch = frame_support::dispatch::GetDispatchInfo::get_dispatch_info(&uxt);
 			let mut info = TransactionPayment::query_info(uxt, len);
 			info.partial_fee = super::protocol_fee::success_fee(&call, len, &dispatch, pq);
 			info
@@ -197,7 +199,7 @@ impl_runtime_apis! {
 		) -> pallet_transaction_payment::FeeDetails<Balance> {
 			let pq = if uxt.is_bare() { 0 } else { super::extrinsic_pq_bytes(&uxt) };
 			let call = uxt.function.clone();
-			let dispatch = frame_support::dispatch::GetDispatchInfo::get_dispatch_info(&call);
+			let dispatch = frame_support::dispatch::GetDispatchInfo::get_dispatch_info(&uxt);
 			let fee = super::protocol_fee::success_fee(&call, len, &dispatch, pq);
 			let mut details = TransactionPayment::query_fee_details(uxt, len);
 			if let Some(inclusion) = details.inclusion_fee.as_mut() {

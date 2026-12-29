@@ -424,7 +424,7 @@ async function home() {
     app().innerHTML = `
     <div class="card lift"><div class="stats">
       <div>
-        <div class="stat"><div class="i">💲</div><div><div class="k">${t("ZOOZ Price", "Prix du ZOOZ")}</div><div class="v">${usd(e.priceUsd, 4)}</div><div class="s">PancakeSwap · ${t("checked daily", "vérifié chaque jour")}</div></div></div>
+        <div class="stat"><div class="i">💲</div><div><div class="k">${t("ZOOZ Price", "Prix du ZOOZ")}</div><div class="v">${usd(e.priceUsd, 4)}</div><div class="s">PancakeSwap · ${t("updated hourly", "mis à jour chaque heure")}</div></div></div>
         <div class="stat"><div class="i">🌐</div><div><div class="k">${t("Created", "Créés")}</div><div class="v">770 000 000 ${SYM}</div><div class="s">${t("of which", "dont")} ${tokens(s.burned ?? "0", 0)} ${t("burned", "brûlés")}${s.burnedByLevel ? ` · ${t("L1", "N1")} ${tokens(s.burnedByLevel.level1, 2)} · ${t("L2", "N2")} ${tokens(s.burnedByLevel.level2, 2)} · ${t("L3", "N3")} ${tokens(s.burnedByLevel.level3, 2)}` : ""}</div></div></div>
       </div>
       <div>

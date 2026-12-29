@@ -79,6 +79,7 @@ fn fees_never_drop_below_the_minimum() {
 		// $0.05 at $100 would be 0.0005 ZOOZ; the floor is 0.02 ZOOZ.
 		assert_eq!(Economy::target_fee(), UNIT / 50);
 		assert_noop!(ZoozEconomy::set_min_fee(RuntimeOrigin::signed(ORACLE), 0), DispatchError::BadOrigin);
+		assert_noop!(ZoozEconomy::set_min_fee(RuntimeOrigin::root(), 0), Error::<Test>::ZeroAmount);
 		assert_ok!(ZoozEconomy::set_min_fee(RuntimeOrigin::root(), UNIT / 10));
 		assert_eq!(Economy::target_fee(), UNIT / 10);
 	});
@@ -299,6 +300,18 @@ fn missing_app_burns_the_level3_builder_share() {
 		// 1.5 author + 3.25 foundation kept; 2 app + 3.25 foundation burned.
 		assert_eq!(Balances::total_issuance(), issued - (5 * UNIT + UNIT / 4));
 		assert_eq!(crate::BurnedLevel3::<Test>::get(), 5 * UNIT + UNIT / 4);
+	});
+}
+
+#[test]
+fn admin_fee_limits_reject_zero_and_short_price_age() {
+	new_test_ext().execute_with(|| {
+		assert_noop!(ZoozEconomy::set_level2_fee(RuntimeOrigin::root(), 0), Error::<Test>::ZeroAmount);
+		assert_noop!(ZoozEconomy::set_level3_fee(RuntimeOrigin::root(), 0), Error::<Test>::ZeroAmount);
+		assert_ok!(ZoozEconomy::set_level2_fee(RuntimeOrigin::root(), 200_000));
+		assert_ok!(ZoozEconomy::set_level3_fee(RuntimeOrigin::root(), 500_000));
+		assert_noop!(ZoozEconomy::set_max_price_age(RuntimeOrigin::root(), 599), Error::<Test>::PriceAgeTooShort);
+		assert_ok!(ZoozEconomy::set_max_price_age(RuntimeOrigin::root(), 600));
 	});
 }
 

@@ -159,6 +159,38 @@ fn a_vote_costs_the_target_fee() {
 		assert_eq!(remark.pq, 0, "a remark has no post-quantum bytes");
 		assert_eq!(plain.pq, 0);
 
+		let xt = UncheckedExtrinsic::new_signed(
+			RuntimeCall::Balances(pallet_balances::Call::transfer_keep_alive {
+				dest: AccountId::from([3u8; 32]).into(),
+				value: UNIT,
+			}),
+			AccountId::from([9u8; 32]).into(),
+			Signature::Sr25519(sr25519::Signature::from_raw([1u8; 64])),
+			extensions(none()),
+		);
+		let len = xt.encoded_size() as u32;
+		let call_only = coali_runtime::protocol_fee::success_fee(
+			&xt.function,
+			len,
+			&xt.function.get_dispatch_info(),
+			0,
+		);
+		// `query_info` prices the signed extrinsic, including CheckNonce, CheckPqSignature
+		// and ChargeTransactionPayment. A call-only dispatch info underquotes the withdraw.
+		let quoted = coali_runtime::protocol_fee::success_fee(
+			&xt.function,
+			len,
+			&xt.get_dispatch_info(),
+			0,
+		);
+		assert_eq!(quoted, plain.fee, "paymentInfo must quote the signed transfer");
+		assert!(
+			quoted > call_only,
+			"call-only quote ${:.4} undercuts the signed fee ${:.4}",
+			usd(call_only),
+			usd(quoted)
+		);
+
 		let classic_usd = usd(classic.fee);
 		let hybrid_usd = usd(hybrid.fee);
 		let trust_usd = usd(trust.fee);

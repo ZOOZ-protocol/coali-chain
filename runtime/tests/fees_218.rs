@@ -2,10 +2,16 @@
 
 use codec::Encode;
 use coali_runtime::{
-	protocol_fee, AccountId, Balances, BuildStorage, ChargeTransactionPayment, Runtime, RuntimeCall,
-	RuntimeGenesisConfig, RuntimeOrigin, System, UNIT,
+	protocol_fee, AccountId, Balances, BuildStorage, ChargeTransactionPayment, CoaliLedger, Identity,
+	Runtime, RuntimeCall, RuntimeEvent, RuntimeGenesisConfig, RuntimeOrigin, System, UNIT,
 };
-use frame_support::dispatch::{GetDispatchInfo, PostDispatchInfo};
+use frame_support::{
+	assert_ok,
+	dispatch::{GetDispatchInfo, PostDispatchInfo},
+	BoundedVec,
+};
+use pallet_coali_ledger::{CertifiedVoteTicket, UserProof, VoteKind};
+use sp_core::{sr25519, Pair};
 use sp_runtime::{
 	traits::{Dispatchable, TransactionExtension},
 	transaction_validity::{InvalidTransaction, TransactionSource, TransactionValidityError},
@@ -211,5 +217,315 @@ fn admin_price_update_unblocks_level2() {
 				TransactionSource::External,
 			)
 			.is_ok());
+	});
+}
+
+fn remark() -> RuntimeCall {
+	RuntimeCall::System(frame_system::Call::remark { remark: b"x".to_vec() })
+}
+
+fn if_else_certified() -> RuntimeCall {
+	RuntimeCall::Utility(pallet_utility::Call::if_else {
+		main: Box::new(certified(0)),
+		fallback: Box::new(remark()),
+	})
+}
+
+const START_MS: u64 = 1_800_000_000_000;
+const ENDS_MS: u64 = START_MS + 7_200_000;
+const D1: [u8; 16] = [1; 16];
+const D_MULTI: [u8; 16] = [2; 16];
+const CONTENT: &[u8] = br#"{"options":[{"id":"no","text":"No"},{"id":"yes","text":"Yes"}],"question":"Q?"}"#;
+
+fn key(path: &str) -> sr25519::Pair {
+	sr25519::Pair::from_string(path, None).expect("valid derivation path")
+}
+fn acc(p: &sr25519::Pair) -> AccountId {
+	AccountId::from(p.public().0)
+}
+fn app() -> AccountId {
+	acc(&key("//app"))
+}
+fn gateway() -> AccountId {
+	acc(&key("//gateway"))
+}
+fn bounded(bytes: &[u8]) -> BoundedVec<u8, frame_support::traits::ConstU32<8192>> {
+	bytes.to_vec().try_into().unwrap()
+}
+
+fn ready() -> sp_io::TestExternalities {
+	let mut g = RuntimeGenesisConfig::default();
+	g.zooz_economy.price_micro_usd = PRICE;
+	g.zooz_economy.target_fee_micro_usd = 50_000;
+	g.balances.balances = vec![
+		(payer(), 10_000 * UNIT),
+		(app(), 10_000 * UNIT),
+		(gateway(), 10_000 * UNIT),
+	];
+	g.coali_ledger.attesters = vec![app(), gateway()];
+	g.proof_of_trust.identity_attesters = vec![app(), gateway()];
+	let mut ext: sp_io::TestExternalities = g.build_storage().unwrap().into();
+	ext.execute_with(|| {
+		System::set_block_number(1);
+		pallet_timestamp::Now::<Runtime>::put(START_MS);
+		pallet_zooz_economy::LastOracleUpdate::<Runtime>::put(1u32);
+		assert_ok!(CoaliLedger::set_electorate(RuntimeOrigin::signed(app()), app(), 1_000));
+		assert_ok!(CoaliLedger::set_electorate(RuntimeOrigin::signed(gateway()), gateway(), 1_000));
+		assert_ok!(Identity::approve_kyc_gateway(
+			RuntimeOrigin::root(),
+			1,
+			gateway(),
+			b"ZOOZ".to_vec().try_into().unwrap(),
+			1
+		));
+		assert_ok!(CoaliLedger::register_decision(
+			RuntimeOrigin::signed(app()),
+			D1,
+			bounded(CONTENT),
+			21,
+			ENDS_MS,
+			100
+		));
+	});
+	ext
+}
+
+fn signed_plain_vote(decision: [u8; 16], seed: &str, commitment: [u8; 32]) -> RuntimeCall {
+	let pair = key(&format!("//{seed}"));
+	let voter = acc(&pair);
+	let payload = CoaliLedger::vote_payload(&decision, &voter, &commitment, VoteKind::Direct);
+	RuntimeCall::CoaliLedger(pallet_coali_ledger::Call::record_vote {
+		decision_id: decision,
+		voter,
+		commitment,
+		kind: VoteKind::Direct,
+		voter_signature: UserProof::Classic(MultiSignature::Sr25519(pair.sign(&payload))),
+	})
+}
+
+fn signed_certified(
+	decision: [u8; 16],
+	seed: &str,
+	nullifier: u8,
+	gateway_id: u32,
+	issuer: &sr25519::Pair,
+) -> RuntimeCall {
+	let pair = key(&format!("//{seed}"));
+	let voter = acc(&pair);
+	let commitment = [nullifier; 32];
+	let payload = CoaliLedger::vote_payload(&decision, &voter, &commitment, VoteKind::Direct);
+	let mut ticket = CertifiedVoteTicket {
+		nullifier: [nullifier; 32],
+		level: 3,
+		over_18: true,
+		attester: acc(issuer),
+		counts_as_national: false,
+		gateway_id,
+		nonce: 0,
+		expires_at: START_MS + 3_600_000,
+		signature: UserProof::Classic(MultiSignature::Sr25519(issuer.sign(&[0u8; 1]))),
+	};
+	let ticket_payload = CoaliLedger::certified_vote_ticket_payload(&decision, &voter, &ticket);
+	ticket.signature = UserProof::Classic(MultiSignature::Sr25519(issuer.sign(&ticket_payload)));
+	RuntimeCall::CoaliLedger(pallet_coali_ledger::Call::record_certified_vote {
+		decision_id: decision,
+		voter,
+		commitment,
+		kind: VoteKind::Direct,
+		voter_signature: UserProof::Classic(MultiSignature::Sr25519(pair.sign(&payload))),
+		ticket,
+	})
+}
+
+fn charge_as(who: AccountId, call: &RuntimeCall) -> (u128, bool) {
+	let ext = extensions_none();
+	let xt = coali_runtime::UncheckedExtrinsic::new_signed(
+		call.clone(),
+		who.clone().into(),
+		coali_runtime::Signature::Sr25519(sp_core::sr25519::Signature::from_raw([1u8; 64])),
+		ext,
+	);
+	let len = xt.encoded_size();
+	let info = xt.get_dispatch_info();
+	let pay = ChargeTransactionPayment::from(0);
+	let origin = RuntimeOrigin::signed(who.clone());
+	let validated = pay
+		.clone()
+		.validate(
+			origin.clone(),
+			call,
+			&info,
+			len,
+			(),
+			&sp_runtime::traits::TxBaseImplication(()),
+			TransactionSource::External,
+		)
+		.expect("validate");
+	let pre = pay.prepare(validated.1, &origin, call, &info, len).expect("prepare");
+	System::set_extrinsic_index(0);
+	let dispatched = call.clone().dispatch(origin);
+	let ok = dispatched.is_ok();
+	let result = dispatched.map(|_| ()).map_err(|e| e.error);
+	ChargeTransactionPayment::post_dispatch_details(
+		pre,
+		&info,
+		&PostDispatchInfo { actual_weight: None, pays_fee: Default::default() },
+		len,
+		&result,
+	)
+	.expect("settle");
+	let paid = System::events()
+		.iter()
+		.rev()
+		.find_map(|record| match &record.event {
+			RuntimeEvent::TransactionPayment(
+				pallet_transaction_payment::Event::TransactionFeePaid { actual_fee, .. },
+			) => Some(*actual_fee),
+			_ => None,
+		})
+		.expect("TransactionFeePaid");
+	(paid, ok)
+}
+
+#[test]
+fn if_else_with_a_certified_vote_is_refused() {
+	ext().execute_with(|| {
+		let call = RuntimeCall::Utility(pallet_utility::Call::batch {
+			calls: vec![remark(), if_else_certified()],
+		});
+		assert!(protocol_fee::protocol_inside_if_else(&call));
+		let info = call.get_dispatch_info();
+		let err = ChargeTransactionPayment::from(0)
+			.validate(
+				RuntimeOrigin::signed(payer()),
+				&call,
+				&info,
+				call.encoded_size() + 100,
+				(),
+				&sp_runtime::traits::TxBaseImplication(()),
+				TransactionSource::External,
+			)
+			.err()
+			.expect("if_else certified vote must be refused");
+		assert_eq!(err, TransactionValidityError::Invalid(InvalidTransaction::Custom(219)));
+	});
+}
+
+fn multi_of(who: &AccountId, other: AccountId) -> (AccountId, Vec<AccountId>) {
+	let mut signatories = vec![who.clone(), other.clone()];
+	signatories.sort();
+	let multi = pallet_multisig::Pallet::<Runtime>::multi_account_id(&signatories, 1);
+	(multi, vec![other])
+}
+
+#[test]
+fn wrapped_certified_votes_keep_their_level_price() {
+	ready().execute_with(|| {
+		let other = AccountId::from([8u8; 32]);
+		let (multi, others) = multi_of(&app(), other);
+		assert_ok!(CoaliLedger::add_attester(RuntimeOrigin::root(), multi.clone()));
+		assert_ok!(CoaliLedger::set_electorate(RuntimeOrigin::signed(app()), multi.clone(), 1_000));
+		assert_ok!(CoaliLedger::register_decision(
+			RuntimeOrigin::signed(multi.clone()),
+			D_MULTI,
+			bounded(CONTENT),
+			21,
+			ENDS_MS,
+			100
+		));
+
+		let app_pair = key("//app");
+		let gw_pair = key("//gateway");
+		let l2 = signed_certified(D_MULTI, "wrap-l2", 11, 0, &app_pair);
+		let l3 = signed_certified(D_MULTI, "wrap-l3", 12, 1, &gw_pair);
+		let wrapped_l2 = RuntimeCall::Utility(pallet_utility::Call::batch {
+			calls: vec![
+				remark(),
+				RuntimeCall::Multisig(pallet_multisig::Call::as_multi_threshold_1 {
+					other_signatories: others.clone(),
+					call: Box::new(l2),
+				}),
+			],
+		});
+		let wrapped_l3 = RuntimeCall::Multisig(pallet_multisig::Call::as_multi_threshold_1 {
+			other_signatories: others,
+			call: Box::new(l3),
+		});
+		let flat2 = pallet_zooz_economy::Pallet::<Runtime>::level2_fee();
+		let flat3 = pallet_zooz_economy::Pallet::<Runtime>::level3_fee();
+
+		let (paid_l2, ok_l2) = charge_as(app(), &wrapped_l2);
+		assert!(ok_l2, "wrapped level 2 vote must succeed");
+		assert!(paid_l2 >= flat2, "wrapped level 2 paid ${:.4}", usd(paid_l2));
+		assert!((usd(flat2) - 0.20).abs() < 0.0001);
+
+		let (paid_l3, ok_l3) = charge_as(app(), &wrapped_l3);
+		assert!(ok_l3, "wrapped level 3 vote must succeed");
+		assert_eq!(paid_l3, flat3, "wrapped level 3 paid ${:.4}", usd(paid_l3));
+		assert!((usd(paid_l3) - 0.50).abs() < 0.0001);
+	});
+}
+
+fn signed_quote_and_pay(who: AccountId, call: RuntimeCall) -> (u128, u128, bool) {
+	let ext = extensions_none();
+	let xt = coali_runtime::UncheckedExtrinsic::new_signed(
+		call.clone(),
+		who.clone().into(),
+		coali_runtime::Signature::Sr25519(sp_core::sr25519::Signature::from_raw([1u8; 64])),
+		ext,
+	);
+	let len = xt.encoded_size();
+	let info = xt.get_dispatch_info();
+	let pq = coali_runtime::extrinsic_pq_bytes(&xt);
+	let quote = protocol_fee::success_fee(&call, len as u32, &info, pq);
+	let (paid, ok) = charge_as(who, &call);
+	(quote, paid, ok)
+}
+
+fn extensions_none() -> coali_runtime::TxExtension {
+	(
+		frame_system::AuthorizeCall::<Runtime>::new(),
+		frame_system::CheckNonZeroSender::<Runtime>::new(),
+		frame_system::CheckSpecVersion::<Runtime>::new(),
+		frame_system::CheckTxVersion::<Runtime>::new(),
+		pallet_pq_keys::CheckPqSignature::<Runtime>::new(),
+		frame_system::CheckGenesis::<Runtime>::new(),
+		frame_system::CheckEra::<Runtime>::from(sp_runtime::generic::Era::immortal()),
+		frame_system::CheckNonce::<Runtime>::from(0u32),
+		frame_system::CheckWeight::<Runtime>::new(),
+		ChargeTransactionPayment::from(0),
+		frame_metadata_hash_extension::CheckMetadataHash::<Runtime>::new(false),
+		frame_system::WeightReclaim::<Runtime>::new(),
+	)
+}
+
+#[test]
+fn payment_quote_matches_the_paid_fee() {
+	ready().execute_with(|| {
+		let transfer = RuntimeCall::Balances(pallet_balances::Call::transfer_keep_alive {
+			dest: AccountId::from([3u8; 32]).into(),
+			value: UNIT,
+		});
+		let (quote, paid, ok) = signed_quote_and_pay(payer(), transfer);
+		assert!(ok, "transfer must succeed");
+		assert_eq!(quote, paid, "transfer quote {quote} paid {paid}");
+
+		let app_pair = key("//app");
+		let gw_pair = key("//gateway");
+		let vote = signed_plain_vote(D1, "quote-vote", [21; 32]);
+		let l2 = signed_certified(D1, "quote-l2", 22, 0, &app_pair);
+		let l3 = signed_certified(D1, "quote-l3", 23, 1, &gw_pair);
+		let mixed = RuntimeCall::Utility(pallet_utility::Call::batch {
+			calls: vec![
+				signed_plain_vote(D1, "quote-mix-vote", [24; 32]),
+				signed_certified(D1, "quote-mix-l2", 25, 0, &app_pair),
+				signed_certified(D1, "quote-mix-l3", 26, 1, &gw_pair),
+			],
+		});
+		for (name, call) in [("vote", vote), ("level2", l2), ("level3", l3), ("mixed", mixed)] {
+			let (quote, paid, ok) = signed_quote_and_pay(app(), call);
+			assert!(ok, "{name} must succeed");
+			assert_eq!(quote, paid, "{name} quote {quote} paid {paid}");
+		}
 	});
 }

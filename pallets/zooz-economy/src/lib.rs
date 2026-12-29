@@ -351,6 +351,8 @@ pub mod pallet {
 	#[pallet::error]
 	pub enum Error<T> {
 		ZeroPrice,
+		ZeroAmount,
+		PriceAgeTooShort,
 		SplitAbove100,
 		NotAnApp,
 		/// Outside the accepted price range.
@@ -498,6 +500,7 @@ pub mod pallet {
 		#[pallet::weight(T::DbWeight::get().writes(1))]
 		pub fn set_min_fee(origin: OriginFor<T>, amount: u128) -> DispatchResult {
 			T::AdminOrigin::ensure_origin(origin)?;
+			ensure!(amount > 0, Error::<T>::ZeroAmount);
 			MinFee::<T>::put(amount);
 			Self::deposit_event(Event::MinFeeSet { amount });
 			Ok(())
@@ -533,6 +536,7 @@ pub mod pallet {
 		#[pallet::weight(T::DbWeight::get().writes(1))]
 		pub fn set_level2_fee(origin: OriginFor<T>, micro_usd: u64) -> DispatchResult {
 			T::AdminOrigin::ensure_origin(origin)?;
+			ensure!(micro_usd > 0, Error::<T>::ZeroAmount);
 			Level2FeeMicroUsd::<T>::put(micro_usd);
 			Self::deposit_event(Event::Level2FeeSet { micro_usd });
 			Ok(())
@@ -542,6 +546,7 @@ pub mod pallet {
 		#[pallet::weight(T::DbWeight::get().writes(1))]
 		pub fn set_level3_fee(origin: OriginFor<T>, micro_usd: u64) -> DispatchResult {
 			T::AdminOrigin::ensure_origin(origin)?;
+			ensure!(micro_usd > 0, Error::<T>::ZeroAmount);
 			Level3FeeMicroUsd::<T>::put(micro_usd);
 			Self::deposit_event(Event::Level3FeeSet { micro_usd });
 			Ok(())
@@ -588,6 +593,7 @@ pub mod pallet {
 		#[pallet::weight(T::DbWeight::get().writes(1))]
 		pub fn set_max_price_age(origin: OriginFor<T>, blocks: u32) -> DispatchResult {
 			T::AdminOrigin::ensure_origin(origin)?;
+			ensure!(blocks >= 600, Error::<T>::PriceAgeTooShort);
 			MaxPriceAge::<T>::put(blocks);
 			Self::deposit_event(Event::MaxPriceAgeSet { blocks });
 			Ok(())

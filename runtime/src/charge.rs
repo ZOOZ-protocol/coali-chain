@@ -93,6 +93,9 @@ impl TransactionExtension<RuntimeCall> for ChargeTransactionPayment {
 		let Ok(who) = frame_system::ensure_signed(origin.clone()) else {
 			return Ok((ValidTransaction::default(), Val::NoCharge, origin));
 		};
+		if protocol_fee::protocol_inside_if_else(call) {
+			return Err(InvalidTransaction::Custom(219).into());
+		}
 		if protocol_fee::requires_fresh_price(call)
 			&& !pallet_zooz_economy::Pallet::<Runtime>::price_fresh()
 		{

@@ -1,0 +1,52 @@
+name: srtool 218b
+
+on:
+  push:
+    branches: [srtool-218b]
+  workflow_dispatch:
+
+concurrency:
+  group: srtool-218b-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  runtime-wasm:
+    name: Reproducible runtime (srtool)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+      - uses: actions/checkout@v4
+      - name: Build with srtool
+        id: srtool
+        uses: paritytech/srtool-actions@v0.9.4
+        with:
+          image: paritytech/srtool
+          tag: "1.93.0"
+          chain: coali
+          runtime_dir: runtime
+          package: coali-runtime
+      - name: Hashes
+        env:
+          WASM: ${{ steps.srtool.outputs.wasm_compressed }}
+          SRTOOL_JSON: ${{ steps.srtool.outputs.json }}
+        run: |
+          printf '%s\n' "$SRTOOL_JSON" | jq . > srtool.json
+          jq '{
+            version: .runtimes.compressed.subwasm.core_version,
+            size: .runtimes.compressed.size,
+            blake2_256: .runtimes.compressed.blake2_256,
+            proposal_hash: .runtimes.compressed.subwasm.proposal_hash
+          }' srtool.json | tee hashes.json
+          ls -l "$WASM"
+          python3 -c "import hashlib, os, pathlib; p=pathlib.Path(os.environ['WASM']); d=p.read_bytes(); print('size', len(d)); print('blake2-256', '0x'+hashlib.blake2b(d, digest_size=32).hexdigest())"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coali-runtime-wasm-srtool-218b
+          path: |
+            ${{ steps.srtool.outputs.wasm_compressed }}
+            srtool.json
+            hashes.json

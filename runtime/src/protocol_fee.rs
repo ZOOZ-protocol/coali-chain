@@ -7,6 +7,9 @@
 //!
 //! A mixed batch charges each call at its own level. If a level 2 or 3 call fails, only the
 //! real weight and length fee of that certified call is kept.
+//!
+//! Quote, prepaid withdraw and final settlement all walk the same call tree. Level 2 and 3
+//! votes and trusts are refused inside `utility.if_else`.
 
 use alloc::vec::Vec;
 use codec::Encode;
@@ -89,6 +92,11 @@ fn leaf_level(call: &RuntimeCall) -> Option<LeafLevel> {
 	}
 }
 
+fn is_protocol(level: LeafLevel) -> bool {
+	matches!(level, LeafLevel::Two | LeafLevel::Three)
+}
+
+/// Shared walk: every priced leaf, in dispatch order. Quote, withdraw and settlement use this.
 fn walk_leaves(call: &RuntimeCall, out: &mut Vec<(LeafLevel, RuntimeCall)>) {
 	if let Some(level) = leaf_level(call) {
 		out.push((level, call.clone()));
@@ -130,12 +138,48 @@ pub fn leaves(call: &RuntimeCall) -> Vec<(LeafLevel, RuntimeCall)> {
 }
 
 pub fn contains_protocol(call: &RuntimeCall) -> bool {
-	leaves(call).iter().any(|(level, _)| !matches!(level, LeafLevel::One))
+	leaves(call).iter().any(|(level, _)| is_protocol(*level))
+}
+
+fn contains_level1(call: &RuntimeCall) -> bool {
+	leaves(call).iter().any(|(level, _)| matches!(level, LeafLevel::One))
 }
 
 /// Level 2 and 3 votes and trusts need a price published within `MaxPriceAge`.
 pub fn requires_fresh_price(call: &RuntimeCall) -> bool {
 	contains_protocol(call)
+}
+
+/// `utility.if_else` may not wrap a level 2 or 3 vote or trust.
+pub fn protocol_inside_if_else(call: &RuntimeCall) -> bool {
+	match call {
+		RuntimeCall::Utility(pallet_utility::Call::if_else { main, fallback }) => {
+			contains_protocol(main) || contains_protocol(fallback)
+		},
+		RuntimeCall::Utility(pallet_utility::Call::batch { calls }) |
+		RuntimeCall::Utility(pallet_utility::Call::batch_all { calls }) |
+		RuntimeCall::Utility(pallet_utility::Call::force_batch { calls }) => {
+			calls.iter().any(protocol_inside_if_else)
+		},
+		RuntimeCall::Utility(pallet_utility::Call::as_derivative { call, .. }) |
+		RuntimeCall::Utility(pallet_utility::Call::dispatch_as { call, .. }) |
+		RuntimeCall::Utility(pallet_utility::Call::dispatch_as_fallible { call, .. }) |
+		RuntimeCall::Utility(pallet_utility::Call::with_weight { call, .. }) => {
+			protocol_inside_if_else(call)
+		},
+		RuntimeCall::Proxy(pallet_proxy::Call::proxy { call, .. }) |
+		RuntimeCall::Proxy(pallet_proxy::Call::proxy_announced { call, .. }) => {
+			protocol_inside_if_else(call)
+		},
+		RuntimeCall::Multisig(pallet_multisig::Call::as_multi { call, .. }) |
+		RuntimeCall::Multisig(pallet_multisig::Call::as_multi_threshold_1 { call, .. }) => {
+			protocol_inside_if_else(call)
+		},
+		RuntimeCall::Sudo(pallet_sudo::Call::sudo { call }) |
+		RuntimeCall::Sudo(pallet_sudo::Call::sudo_unchecked_weight { call, .. }) |
+		RuntimeCall::Sudo(pallet_sudo::Call::sudo_as { call, .. }) => protocol_inside_if_else(call),
+		_ => false,
+	}
 }
 
 fn flat(level: LeafLevel) -> u128 {
@@ -186,18 +230,17 @@ pub fn success_parts(call: &RuntimeCall, len: u32, info: &DispatchInfo, pq_bytes
 		return FeeParts::default();
 	}
 	let leaves = leaves(call);
-	let protocol = leaves.iter().filter(|(level, _)| !matches!(level, LeafLevel::One)).count();
-	let level1 = leaves.iter().filter(|(level, _)| matches!(level, LeafLevel::One)).count();
+	let protocol = leaves.iter().filter(|(level, _)| is_protocol(*level)).count();
 	if protocol == 0 {
 		return FeeParts::level1_only(discounted(len, info, 0, pq_bytes));
 	}
 	let mut parts = FeeParts::default();
 	for (level, _) in &leaves {
-		if !matches!(level, LeafLevel::One) {
+		if is_protocol(*level) {
 			parts.add(success_parts_for_leaf(*level, 0));
 		}
 	}
-	if level1 > 0 {
+	if contains_level1(call) {
 		parts.level1 = parts.level1.saturating_add(remainder_level1_fee(call, len, info, pq_bytes));
 	}
 	parts
@@ -260,6 +303,18 @@ fn strip_protocol(call: &RuntimeCall) -> Option<RuntimeCall> {
 				})
 			})
 		},
+		RuntimeCall::Utility(pallet_utility::Call::if_else { main, fallback }) => {
+			let main_s = strip_protocol(main);
+			let fallback_s = strip_protocol(fallback);
+			if main_s.is_none() && fallback_s.is_none() {
+				None
+			} else {
+				Some(RuntimeCall::Utility(pallet_utility::Call::if_else {
+					main: alloc::boxed::Box::new(main_s.unwrap_or_else(|| (**main).clone())),
+					fallback: alloc::boxed::Box::new(fallback_s.unwrap_or_else(|| (**fallback).clone())),
+				}))
+			}
+		},
 		RuntimeCall::Proxy(pallet_proxy::Call::proxy { real, force_proxy_type, call }) => {
 			strip_protocol(call).map(|call| {
 				RuntimeCall::Proxy(pallet_proxy::Call::proxy {
@@ -269,8 +324,58 @@ fn strip_protocol(call: &RuntimeCall) -> Option<RuntimeCall> {
 				})
 			})
 		},
+		RuntimeCall::Proxy(pallet_proxy::Call::proxy_announced {
+			delegate,
+			real,
+			force_proxy_type,
+			call,
+		}) => strip_protocol(call).map(|call| {
+			RuntimeCall::Proxy(pallet_proxy::Call::proxy_announced {
+				delegate: delegate.clone(),
+				real: real.clone(),
+				force_proxy_type: force_proxy_type.clone(),
+				call: alloc::boxed::Box::new(call),
+			})
+		}),
+		RuntimeCall::Multisig(pallet_multisig::Call::as_multi_threshold_1 { other_signatories, call }) => {
+			strip_protocol(call).map(|call| {
+				RuntimeCall::Multisig(pallet_multisig::Call::as_multi_threshold_1 {
+					other_signatories: other_signatories.clone(),
+					call: alloc::boxed::Box::new(call),
+				})
+			})
+		},
+		RuntimeCall::Multisig(pallet_multisig::Call::as_multi {
+			threshold,
+			other_signatories,
+			maybe_timepoint,
+			call,
+			max_weight,
+		}) => strip_protocol(call).map(|call| {
+			RuntimeCall::Multisig(pallet_multisig::Call::as_multi {
+				threshold: *threshold,
+				other_signatories: other_signatories.clone(),
+				maybe_timepoint: *maybe_timepoint,
+				call: alloc::boxed::Box::new(call),
+				max_weight: *max_weight,
+			})
+		}),
 		RuntimeCall::Sudo(pallet_sudo::Call::sudo { call }) => strip_protocol(call)
 			.map(|call| RuntimeCall::Sudo(pallet_sudo::Call::sudo { call: alloc::boxed::Box::new(call) })),
+		RuntimeCall::Sudo(pallet_sudo::Call::sudo_unchecked_weight { call, weight }) => {
+			strip_protocol(call).map(|call| {
+				RuntimeCall::Sudo(pallet_sudo::Call::sudo_unchecked_weight {
+					call: alloc::boxed::Box::new(call),
+					weight: *weight,
+				})
+			})
+		},
+		RuntimeCall::Sudo(pallet_sudo::Call::sudo_as { who, call }) => strip_protocol(call).map(|call| {
+			RuntimeCall::Sudo(pallet_sudo::Call::sudo_as {
+				who: who.clone(),
+				call: alloc::boxed::Box::new(call),
+			})
+		}),
 		_ => Some(call.clone()),
 	}
 }
@@ -303,9 +408,28 @@ fn utility_item_outcomes() -> Vec<bool> {
 	out
 }
 
+/// Settle one node of the same tree `walk_leaves` uses.
 fn settle_call(call: &RuntimeCall, failed: bool, events: &mut core::slice::Iter<bool>) -> FeeParts {
 	if failed {
-		return FeeParts::level1_only(call_normal_fee(call));
+		return if contains_protocol(call) {
+			let mut parts = FeeParts::default();
+			for (level, leaf) in leaves(call) {
+				if is_protocol(level) {
+					parts.level1 = parts.level1.saturating_add(call_normal_fee(&leaf));
+				}
+			}
+			parts
+		} else {
+			FeeParts::level1_only(call_normal_fee(call))
+		};
+	}
+	if let Some(level) = leaf_level(call) {
+		return if is_protocol(level) {
+			success_parts_for_leaf(level, call_normal_fee(call))
+		} else {
+			// Level 1 leaves are priced once by `remainder_level1_fee`.
+			FeeParts::default()
+		};
 	}
 	match call {
 		RuntimeCall::Utility(pallet_utility::Call::batch { calls }) |
@@ -331,20 +455,23 @@ fn settle_call(call: &RuntimeCall, failed: bool, events: &mut core::slice::Iter<
 		RuntimeCall::Utility(pallet_utility::Call::with_weight { call, .. }) => {
 			settle_call(call, false, events)
 		},
+		RuntimeCall::Utility(pallet_utility::Call::if_else { main, fallback }) => {
+			// Protocol inside if_else is refused at validation. Level 1 stays a normal fee.
+			let _ = (main, fallback);
+			FeeParts::level1_only(call_normal_fee(call))
+		},
 		RuntimeCall::Proxy(pallet_proxy::Call::proxy { call, .. }) |
 		RuntimeCall::Proxy(pallet_proxy::Call::proxy_announced { call, .. }) => {
+			settle_call(call, false, events)
+		},
+		RuntimeCall::Multisig(pallet_multisig::Call::as_multi { call, .. }) |
+		RuntimeCall::Multisig(pallet_multisig::Call::as_multi_threshold_1 { call, .. }) => {
 			settle_call(call, false, events)
 		},
 		RuntimeCall::Sudo(pallet_sudo::Call::sudo { call }) |
 		RuntimeCall::Sudo(pallet_sudo::Call::sudo_unchecked_weight { call, .. }) |
 		RuntimeCall::Sudo(pallet_sudo::Call::sudo_as { call, .. }) => settle_call(call, false, events),
-		_ => {
-			if let Some(level) = leaf_level(call) {
-				success_parts_for_leaf(level, call_normal_fee(call))
-			} else {
-				FeeParts::level1_only(call_normal_fee(call))
-			}
-		},
+		_ => FeeParts::default(),
 	}
 }
 
@@ -361,8 +488,7 @@ pub fn settled_parts(
 	if info.pays_fee == Pays::No {
 		return FeeParts::level1_only(tip);
 	}
-	let protocol = contains_protocol(call);
-	if !protocol {
+	if !contains_protocol(call) {
 		let fee = actual_discounted(len, info, post_info, tip, pq_bytes);
 		return FeeParts::level1_only(fee);
 	}
@@ -372,26 +498,12 @@ pub fn settled_parts(
 	}
 	let events = utility_item_outcomes();
 	let mut iter = events.iter();
-	let mut parts = if matches!(
-		call,
-		RuntimeCall::Utility(pallet_utility::Call::batch { .. }) |
-			RuntimeCall::Utility(pallet_utility::Call::force_batch { .. }) |
-			RuntimeCall::Utility(pallet_utility::Call::batch_all { .. })
-	) {
-		settle_call(call, false, &mut iter)
-	} else {
-		success_parts(call, len, info, pq_bytes)
-	};
-	// A successful protocol-only send pays the flats, not the unused weight.
-	if protocol && !contains_level1(call) && events.iter().all(|ok| *ok) {
-		parts = success_parts(call, len, info, pq_bytes);
+	let mut parts = settle_call(call, false, &mut iter);
+	if contains_level1(call) {
+		parts.level1 = parts.level1.saturating_add(remainder_level1_fee(call, len, info, pq_bytes));
 	}
 	parts.level1 = parts.level1.saturating_add(tip);
 	parts
-}
-
-fn contains_level1(call: &RuntimeCall) -> bool {
-	leaves(call).iter().any(|(level, _)| matches!(level, LeafLevel::One))
 }
 
 pub fn success_fee(call: &RuntimeCall, len: u32, info: &DispatchInfo, pq_bytes: u32) -> u128 {
