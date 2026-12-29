@@ -119,6 +119,7 @@ fn hybrid_trust_proof<T: Config>(
 	public: &sr25519::Public,
 	truster: &T::AccountId,
 	trusted: &T::AccountId,
+	category: u32,
 ) -> UserProof<T::Signature>
 where
 	T::Signature: From<sr25519::Signature>,
@@ -128,7 +129,7 @@ where
 	let (pk, sk) = fips204::ml_dsa_65::KG::try_keygen_with_rng(&mut rng).expect("ml-dsa keygen");
 	let mldsa_pk = pk.into_bytes();
 	let payload =
-		Pallet::<T>::trust_payload_v2(truster, trusted, 1, TrustAction::Give, 0, &mldsa_pk);
+		Pallet::<T>::trust_payload_v2(truster, trusted, category, TrustAction::Give, 0, &mldsa_pk);
 	let mldsa_sig = sk.try_sign_with_rng(&mut rng, &payload, &[]).expect("ml-dsa sign");
 	mldsa_hybrid::<T>(public, &payload, mldsa_pk, mldsa_sig)
 }
@@ -189,7 +190,7 @@ mod benchmarks {
 		let who = attester::<T>();
 		let (public, truster) = key::<T>();
 		let trusted: T::AccountId = account("trusted", 0, 0);
-		let sig = hybrid_trust_proof::<T>(&public, &truster, &trusted);
+		let sig = hybrid_trust_proof::<T>(&public, &truster, &trusted, 1);
 		#[extrinsic_call]
 		_(RawOrigin::Signed(who), truster.clone(), trusted.clone(), 1, TrustAction::Give, 0, sig);
 		assert_eq!(TrustReceived::<T>::get(&trusted), 1);
@@ -262,7 +263,7 @@ mod benchmarks {
 		let (public, truster) = key::<T>();
 		T::BenchmarkHelper::mark_verified(&truster);
 		let trusted: T::AccountId = account("trusted", 0, 0);
-		let truster_signature = hybrid_trust_proof::<T>(&public, &truster, &trusted);
+		let truster_signature = hybrid_trust_proof::<T>(&public, &truster, &trusted, 24);
 		let (issuer_public, issuer) = key::<T>();
 		T::BenchmarkHelper::allow_ticket_issuer(&issuer);
 		let gateway_id = T::BenchmarkHelper::approve_gateway(&issuer);
@@ -279,20 +280,21 @@ mod benchmarks {
 		ticket.signature = hybrid_ticket_proof::<T>(
 			&issuer_public,
 			&[],
-			|pk| Pallet::<T>::certified_trust_ticket_payload_hybrid(&truster, &trusted, 1, &ticket, pk),
+			|pk| Pallet::<T>::certified_trust_ticket_payload_hybrid(&truster, &trusted, 24, &ticket, pk),
 		);
 		#[extrinsic_call]
 		_(
 			RawOrigin::Signed(who),
 			truster.clone(),
 			trusted.clone(),
-			1,
+			24,
 			TrustAction::Give,
 			0,
 			truster_signature,
 			Some(ticket),
 		);
 		assert_eq!(TrustReceived::<T>::get(&trusted), 1);
+		assert!(TrustEdgeApp::<T>::contains_key((truster, trusted, 24)));
 	}
 
 	#[benchmark]

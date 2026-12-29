@@ -51,32 +51,82 @@ fn store_kyc<T: Config>(kyc: &T::AccountId, records: alloc::vec::Vec<KycRecord<T
 	NextAttestationId::<T>::insert(kyc, n);
 }
 
-fn inactive_app_record<T: Config>(
+/// Gateway key that later became an app attester. The KYC was written while the
+/// key was only a gateway, so `app_id` is `None` and the walk re-reads
+/// `AppOfAttester` and `Apps`.
+fn dual_role_gateway_record<T: Config>(
 	owner_tag: &'static str,
 	i: u32,
+	gateway_id: u32,
 	attestation_id: u32,
 	expires_at: u64,
+	status: AppStatus,
 ) -> KycRecord<T::AccountId>
 where
 	T::Signer: From<sr25519::Public>,
 	T::Signature: From<sr25519::Signature>,
 {
+	let (public, gw) = key::<T>();
+	let name: BoundedVec<u8, T::MaxGatewayNameLen> = alloc::vec![b'g'].try_into().unwrap();
+	Pallet::<T>::approve_kyc_gateway(RawOrigin::Root.into(), gateway_id, gw.clone(), name, 1)
+		.expect("gateway");
 	let owner: T::AccountId = account(owner_tag, i, 0);
 	let app_id = open_app::<T>(&owner);
-	let attester = bind::<T>(&owner, app_id);
-	Pallet::<T>::set_app_status(RawOrigin::Root.into(), app_id, AppStatus::Approved).unwrap();
-	Pallet::<T>::set_app_identity_attester_approved(RawOrigin::Root.into(), app_id, true).unwrap();
-	Pallet::<T>::set_app_status(RawOrigin::Root.into(), app_id, AppStatus::Suspended).unwrap();
+	let consent_exp = Pallet::<T>::now().saturating_add(3_600_000);
+	let payload = Pallet::<T>::attester_consent_payload(app_id, &owner, &gw, consent_exp);
+	let signature = sign::<T>(&public, &payload);
+	Pallet::<T>::set_app_attester(
+		RawOrigin::Signed(owner).into(),
+		app_id,
+		gw.clone(),
+		consent_exp,
+		signature,
+	)
+	.expect("bound");
+	if status == AppStatus::Approved {
+		Pallet::<T>::set_app_status(RawOrigin::Root.into(), app_id, AppStatus::Approved).unwrap();
+		Pallet::<T>::set_app_identity_attester_approved(RawOrigin::Root.into(), app_id, true).unwrap();
+	} else {
+		Pallet::<T>::set_app_status(RawOrigin::Root.into(), app_id, status).unwrap();
+	}
 	KycRecord {
 		attestation_id,
-		level: 2,
+		level: 3,
 		over_18: true,
-		attester,
+		attester: gw,
 		attested_at: Pallet::<T>::now(),
 		expires_at,
 		certified_zooz: true,
-		app_id: Some(app_id),
+		app_id: None,
 	}
+}
+
+fn bind_caller_as_gateway_and_app<T: Config>(
+	public: &sr25519::Public,
+	attester: &T::AccountId,
+	gateway_id: u32,
+) where
+	T::Signer: From<sr25519::Public>,
+	T::Signature: From<sr25519::Signature>,
+{
+	let name: BoundedVec<u8, T::MaxGatewayNameLen> = alloc::vec![b'c'].try_into().unwrap();
+	Pallet::<T>::approve_kyc_gateway(RawOrigin::Root.into(), gateway_id, attester.clone(), name, 1)
+		.expect("caller gateway");
+	let owner: T::AccountId = account("cown", 0, 0);
+	let app_id = open_app::<T>(&owner);
+	let consent_exp = Pallet::<T>::now().saturating_add(3_600_000);
+	let payload = Pallet::<T>::attester_consent_payload(app_id, &owner, attester, consent_exp);
+	let signature = sign::<T>(public, &payload);
+	Pallet::<T>::set_app_attester(
+		RawOrigin::Signed(owner).into(),
+		app_id,
+		attester.clone(),
+		consent_exp,
+		signature,
+	)
+	.expect("caller bound");
+	Pallet::<T>::set_app_status(RawOrigin::Root.into(), app_id, AppStatus::Approved).unwrap();
+	Pallet::<T>::set_app_identity_attester_approved(RawOrigin::Root.into(), app_id, true).unwrap();
 }
 
 fn bind<T: Config>(owner: &T::AccountId, app_id: u32) -> T::AccountId
@@ -156,35 +206,29 @@ mod benchmarks {
 
 	#[benchmark]
 	fn attest_kyc() {
-		let attester: T::AccountId = whitelisted_caller();
-		T::BenchmarkHelper::allow_identity_attester(&attester);
+		// Caller is a gateway key that is also an app attester.
+		let (public, attester) = key::<T>();
+		bind_caller_as_gateway_and_app::<T>(&public, &attester, 16);
 		let kyc: T::AccountId = account("kyc", 0, 0);
 		let expires_at = Pallet::<T>::now().saturating_add(86_400_000);
-		// 16 records: 8 inactive app KYC (each re-reads the app) and 8 live ones.
-		// Inserted directly: `attest_kyc` itself drops suspended records.
+		// 15 live records written while each key was only a gateway (`app_id` None),
+		// then bound as an app attester. `record_inactive` re-reads AppOfAttester and Apps.
 		let mut records = alloc::vec::Vec::new();
-		for i in 0..8u32 {
-			records.push(inactive_app_record::<T>("own", i, i, expires_at));
-		}
-		for i in 0..8u32 {
-			let other: T::AccountId = account("found", i, 0);
-			T::BenchmarkHelper::allow_identity_attester(&other);
-			records.push(KycRecord {
-				attestation_id: 8 + i,
-				level: 3,
-				over_18: true,
-				attester: other,
-				attested_at: Pallet::<T>::now(),
+		for i in 0..15u32 {
+			records.push(dual_role_gateway_record::<T>(
+				"gown",
+				i,
+				i + 1,
+				i,
 				expires_at,
-				certified_zooz: true,
-				app_id: None,
-			});
+				AppStatus::Approved,
+			));
 		}
 		store_kyc::<T>(&kyc, records);
-		assert_eq!(KycAttestations::<T>::get(&kyc).len(), 16);
+		assert_eq!(KycAttestations::<T>::get(&kyc).len(), 15);
 		#[extrinsic_call]
 		_(RawOrigin::Signed(attester), kyc.clone(), 3, true, expires_at);
-		assert_eq!(KycAttestations::<T>::get(&kyc).len(), 9);
+		assert_eq!(KycAttestations::<T>::get(&kyc).len(), 16);
 	}
 
 	#[benchmark]
@@ -268,9 +312,18 @@ mod benchmarks {
 	fn purge_suspended_kyc() {
 		let kyc: T::AccountId = account("kyc", 0, 0);
 		let expires_at = Pallet::<T>::now().saturating_add(86_400_000);
+		// Real inactive state: 16 records written with `app_id` None, then each
+		// gateway key bound to a suspended app. Each retain reads AppOfAttester and Apps.
 		let mut records = alloc::vec::Vec::new();
 		for i in 0..16u32 {
-			records.push(inactive_app_record::<T>("pown", i, i, expires_at));
+			records.push(dual_role_gateway_record::<T>(
+				"pown",
+				i,
+				i + 1,
+				i,
+				expires_at,
+				AppStatus::Suspended,
+			));
 		}
 		store_kyc::<T>(&kyc, records);
 		assert_eq!(KycAttestations::<T>::get(&kyc).len(), 16);
