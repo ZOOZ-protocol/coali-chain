@@ -11,19 +11,23 @@ before mainnet, any migration that walks a large map (trusts, votes) must be mul
 
 ## 217 — not deployed
 
-Local runtime only. Live testnet is still **213**. No live `setCode`.
+srtool wasm only. Live testnet is still **213**. No live `setCode`.
 
 | | |
 |---|---|
-| File | `coali_runtime.compact.compressed.wasm`, 855 110 bytes, built locally 27 Dec 2026 |
-| blake2-256 | `0xfa4b4f5eaf649a8132e9441f41b5c7075a3d2e5c504a62b85d949e9b2f045f7d` |
+| File | `coali_runtime.compact.compressed.wasm`, 873 106 bytes |
+| blake2-256 | `0xb1cfc8406d43dde884606cee14bec29445ce5b4f95823bff04e8cc99bc19145c` |
+| Proposal hash (`system.setCode`) | `0x5f25641b64f220a33acbb040468678141a3da4bb8e3bfc51c352fd9ffb2ea2ee` |
 | spec / transaction version | 217 / 4 |
-| srtool | **not yet**. Do not `setCode` until a CI release hash matches the final wasm |
-| Changes | Identity pallet: KYC on a sub-address, no person code, no person country. One active KYC per app. Uncertified KYC stops at 8 of 16 slots. Suspended-app KYC reads as uncertified and frees its slot. `register_app` holds a caution that stays while the app exists, including after certification. The deposit is refunded only on `close_app` if the app is not suspended, and kept if the app is suspended. Starting amount 100 ZOOZ; the foundation can change it with `set_app_deposit` for later registrations. A certified app that binds a different attester loses `identity_attester_approved` until a new foundation approval. `set_app_attester` needs the attester consent signature. `attestation_id` never restarts, even after `erase_kyc`. Certified tickets v2 carry genesis hash, nonce and a 24 h cap. Vote tickets carry `counts_as_national`. Certified vote and trust are billed like the matching uncertified call. Two exclusive counts. Catalog seeded after the upgrade in sudo batches. |
+| Build | srtool (CI job "Reproducible runtime (srtool)"), package `coali-runtime`, runtime dir `runtime`, image `paritytech/srtool:1.93.0` |
+| Source | branch `srtool-217`, commit `c1365fb` |
+| CI | [run 52473533620](https://github.com/ZOOZ-protocol/coali-chain/actions/runs/52473533620) |
+| Local copy | `wasm-archive/217-srtool-coali_runtime.compact.compressed.wasm` (gitignored) |
+| Changes | Identity pallet: KYC on a sub-address, no person code, no person country. One active KYC per app. Uncertified KYC stops at 8 of 16 slots. Suspended-app KYC reads as uncertified and frees its slot. `register_app` holds a caution that stays while the app exists, including after certification. The deposit is refunded only on `close_app` if the app is not suspended, and kept if the app is suspended. Starting amount 100 ZOOZ; the foundation can change it with `set_app_deposit` for later registrations. A certified app that binds a different attester loses `identity_attester_approved` until a new foundation approval. `set_app_attester` needs the attester consent signature. `attestation_id` never restarts, even after `erase_kyc`. Certified tickets v2 carry genesis hash, nonce and a 24 h cap. Vote tickets carry `counts_as_national`. Certified vote and trust are billed like the matching uncertified call. Two exclusive counts. Catalog seeded after the upgrade in sudo batches. Identity calls charge 3× the measured CPU, same rule as the ledger. `attest_kyc` CPU is 744 µs (auditor worst 248 µs × 3). `purge_suspended_kyc` CPU is 498 µs (auditor worst 166 µs × 3). `record_certified_trust` stays 589 µs CPU, charged at 1 767 µs after the ledger × 3, above the auditor worst 734 µs. |
 
-The 27 Dec hashes `0x49eb6faa…003832` (829 510 bytes) and `0x2c0cd4a4…33e6ac` (848 733 bytes), the 25 Dec local wasm (`0x70cb87f6…5625bd`, 827 480 bytes), and the earlier `0x6dbe3426…c5ddc3` (818 092 bytes) are obsolete. The hash above was rehearsed on a fresh fork of live block 1,068,351. srtool is still required before any live `setCode`.
+The 29 Dec first srtool wasm `0xf0968515…e2fbf6e` (873 143 bytes), the 27 Dec local hashes `0xfa4b4f5e…045f7d` (855 110 bytes), `0x49eb6faa…003832` (829 510 bytes) and `0x2c0cd4a4…33e6ac` (848 733 bytes), the 25 Dec local wasm (`0x70cb87f6…5625bd`, 827 480 bytes), and the earlier `0x6dbe3426…c5ddc3` (818 092 bytes) are obsolete. The hash above was rehearsed on a fresh fork of live block 1,090,975. Do not `setCode` any other file.
 
-Before mainnet: replace the fixed call weights with measured benchmarks, including identity calls and the certified calls (today declared as 2× the matching single-proof weight). `seed_catalog_batch` now walks at most `limit` catalog entries from `CatalogSeedCursor`.
+`seed_catalog_batch` walks at most `limit` catalog entries from `CatalogSeedCursor`.
 
 ## 213 — live since 2026-12-06 (block #762008)
 
@@ -35,7 +39,7 @@ Before mainnet: replace the fixed call weights with measured benchmarks, includi
 | spec / transaction version | 213 / 4 |
 | Changes | ML-DSA bytes billed at a reduced rate; every other byte stays at the full per-byte rate. No GitHub `runtime-213` tag is published in this repository. |
 
-`setCode` in block [#762008](https://explorer.testnet.zooz.network/tx/762008-1). After the upgrade: `:code` hashes to the value above, spec 213, transaction version 4. Rechecked 25 Dec 2026: live head still spec 213, same `:code` hash.
+`setCode` in block [#762008](https://explorer.testnet.zooz.network/tx/762008-1). After the upgrade: `:code` hashes to the value above, spec 213, transaction version 4. Rechecked 29 Dec 2026: live head still spec 213, same `:code` hash.
 
 ## 211 — 2026-12-06 (block #760763, replaced at #762008)
 
@@ -150,3 +154,4 @@ Prints the blake2-256 of the runtime in use; for 206 it is the hash above.
 ## Earlier runtimes
 
 203 and 204 were built locally (not reproducible); 204 went live on 2026-10-18 (block #57046).
+
