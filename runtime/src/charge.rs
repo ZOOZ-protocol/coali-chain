@@ -10,7 +10,9 @@
 //!
 //! Certified votes and trusts pay their KYC level. A stale oracle refuses those calls; level 1
 //! keeps the last price. Level 2 and 3 are refused inside `if_else`, `batch`, `force_batch`,
-//! and open multisig (`as_multi` / `approve_as_multi` with threshold above 1).
+//! open multisig (`as_multi` / `approve_as_multi` with threshold above 1), and wrappers that
+//! swallow the inner error (`proxy`, `proxy_announced`, `sudo`, `sudo_as`,
+//! `sudo_unchecked_weight`, `dispatch_as`).
 
 use codec::{Decode, DecodeWithMemTracking, Encode};
 use frame_support::{dispatch::DispatchResult, weights::Weight};

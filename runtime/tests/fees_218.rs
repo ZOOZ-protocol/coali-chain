@@ -575,9 +575,38 @@ fn certified_votes_are_refused_in_partial_batches_and_open_multisig() {
 		let proxied = RuntimeCall::Proxy(pallet_proxy::Call::proxy {
 			real: app().into(),
 			force_proxy_type: None,
-			call: Box::new(batch),
+			call: Box::new(certified_vote.clone()),
 		});
 		assert_custom(app(), &proxied, 220);
+
+		let proxied_announced = RuntimeCall::Proxy(pallet_proxy::Call::proxy_announced {
+			delegate: app().into(),
+			real: app().into(),
+			force_proxy_type: None,
+			call: Box::new(certified_vote.clone()),
+		});
+		assert_custom(app(), &proxied_announced, 220);
+
+		let sudo = RuntimeCall::Sudo(pallet_sudo::Call::sudo { call: Box::new(certified_vote.clone()) });
+		assert_custom(app(), &sudo, 220);
+		let sudo_as = RuntimeCall::Sudo(pallet_sudo::Call::sudo_as {
+			who: app().into(),
+			call: Box::new(certified_vote.clone()),
+		});
+		assert_custom(app(), &sudo_as, 220);
+		let sudo_weight = RuntimeCall::Sudo(pallet_sudo::Call::sudo_unchecked_weight {
+			call: Box::new(certified_vote.clone()),
+			weight: frame_support::weights::Weight::zero(),
+		});
+		assert_custom(app(), &sudo_weight, 220);
+
+		let dispatch_as = RuntimeCall::Utility(pallet_utility::Call::dispatch_as {
+			as_origin: Box::new(coali_runtime::OriginCaller::system(frame_system::RawOrigin::Signed(
+				app(),
+			))),
+			call: Box::new(certified_vote.clone()),
+		});
+		assert_custom(app(), &dispatch_as, 220);
 
 		let open_multi = RuntimeCall::Multisig(pallet_multisig::Call::as_multi {
 			threshold: 2,
@@ -648,4 +677,176 @@ fn level1_batch_with_an_uncertified_vote_stays_allowed() {
 		assert!(ok, "level 1 batch must succeed");
 		assert!(paid > 0);
 	});
+}
+
+fn assert_weight_only(paid: u128, ok: bool, success: u128, label: &str) {
+	assert!(!ok, "{label} must fail when the certified vote fails");
+	assert!(paid > 0 && paid < success, "{label} paid {paid} success {success}");
+	assert!(usd(paid) < 0.20, "{label} paid ${:.4}", usd(paid));
+}
+
+fn success_of(call: &RuntimeCall) -> u128 {
+	let info = call.get_dispatch_info();
+	protocol_fee::success_fee(call, (call.encoded_size() + 100) as u32, &info, 0)
+}
+
+#[test]
+fn allowed_wrappers_relay_certified_failure_and_keep_the_flat_on_success() {
+	ready().execute_with(|| {
+		let app_pair = key("//app");
+		let flat2 = pallet_zooz_economy::Pallet::<Runtime>::level2_fee();
+
+		let ok_vote = signed_certified(D1, "allow-ok", 41, 0, &app_pair);
+		let fail_vote = signed_certified([9; 16], "allow-fail", 42, 0, &app_pair);
+
+		let batch_ok = RuntimeCall::Utility(pallet_utility::Call::batch_all {
+			calls: vec![ok_vote.clone()],
+		});
+		let (quote, paid, ok) = signed_quote_and_pay(app(), batch_ok);
+		assert!(ok, "batch_all success");
+		assert_eq!(quote, paid);
+		assert_eq!(paid, flat2);
+
+		let batch_fail = RuntimeCall::Utility(pallet_utility::Call::batch_all {
+			calls: vec![fail_vote.clone()],
+		});
+		let (paid, ok) = charge_as(app(), &batch_fail);
+		assert_weight_only(paid, ok, success_of(&batch_fail), "batch_all");
+
+		let other = AccountId::from([8u8; 32]);
+		let (multi, others) = multi_of(&app(), other);
+		assert_ok!(CoaliLedger::add_attester(RuntimeOrigin::root(), multi.clone()));
+		assert_ok!(CoaliLedger::set_electorate(RuntimeOrigin::signed(app()), multi.clone(), 1_000));
+		assert_ok!(CoaliLedger::register_decision(
+			RuntimeOrigin::signed(multi.clone()),
+			D_MULTI,
+			bounded(CONTENT),
+			21,
+			ENDS_MS,
+			100
+		));
+		let multi_ok = RuntimeCall::Multisig(pallet_multisig::Call::as_multi_threshold_1 {
+			other_signatories: others.clone(),
+			call: Box::new(signed_certified(D_MULTI, "multi-ok", 43, 0, &app_pair)),
+		});
+		let (quote, paid, ok) = signed_quote_and_pay(app(), multi_ok);
+		assert!(ok, "as_multi_threshold_1 success");
+		assert_eq!(quote, paid);
+		assert_eq!(paid, flat2);
+
+		let multi_fail = RuntimeCall::Multisig(pallet_multisig::Call::as_multi_threshold_1 {
+			other_signatories: others,
+			call: Box::new(signed_certified([9; 16], "multi-fail", 44, 0, &app_pair)),
+		});
+		let (paid, ok) = charge_as(app(), &multi_fail);
+		assert_weight_only(paid, ok, success_of(&multi_fail), "as_multi_threshold_1");
+
+		let derived = pallet_utility::derivative_account_id(app(), 1);
+		assert_ok!(CoaliLedger::add_attester(RuntimeOrigin::root(), derived.clone()));
+		assert_ok!(CoaliLedger::set_electorate(RuntimeOrigin::signed(app()), derived.clone(), 1_000));
+		let d_derived = [3; 16];
+		assert_ok!(CoaliLedger::register_decision(
+			RuntimeOrigin::signed(derived),
+			d_derived,
+			bounded(CONTENT),
+			21,
+			ENDS_MS,
+			100
+		));
+		let deriv_ok = RuntimeCall::Utility(pallet_utility::Call::as_derivative {
+			index: 1,
+			call: Box::new(signed_certified(d_derived, "deriv-ok", 45, 0, &app_pair)),
+		});
+		let (quote, paid, ok) = signed_quote_and_pay(app(), deriv_ok);
+		assert!(ok, "as_derivative success");
+		assert_eq!(quote, paid);
+		assert_eq!(paid, flat2);
+
+		let deriv_fail = RuntimeCall::Utility(pallet_utility::Call::as_derivative {
+			index: 1,
+			call: Box::new(signed_certified([9; 16], "deriv-fail", 46, 0, &app_pair)),
+		});
+		let (paid, ok) = charge_as(app(), &deriv_fail);
+		assert_weight_only(paid, ok, success_of(&deriv_fail), "as_derivative");
+
+		let fallible_ok = RuntimeCall::Utility(pallet_utility::Call::dispatch_as_fallible {
+			as_origin: Box::new(coali_runtime::OriginCaller::system(frame_system::RawOrigin::Signed(
+				app(),
+			))),
+			call: Box::new(signed_certified(D1, "fall-ok", 47, 0, &app_pair)),
+		});
+		assert!(validate_call(app(), &fallible_ok).is_ok());
+		let quote = success_of(&fallible_ok);
+		let (paid, ok) = charge_root(app(), &fallible_ok);
+		assert!(ok, "dispatch_as_fallible success");
+		assert_eq!(quote, paid);
+		assert_eq!(paid, flat2);
+
+		let fallible_fail = RuntimeCall::Utility(pallet_utility::Call::dispatch_as_fallible {
+			as_origin: Box::new(coali_runtime::OriginCaller::system(frame_system::RawOrigin::Signed(
+				app(),
+			))),
+			call: Box::new(signed_certified([9; 16], "fall-fail", 48, 0, &app_pair)),
+		});
+		let (paid, ok) = charge_root(app(), &fallible_fail);
+		assert_weight_only(paid, ok, success_of(&fallible_fail), "dispatch_as_fallible");
+
+		let weighted_fail = RuntimeCall::Utility(pallet_utility::Call::with_weight {
+			call: Box::new(signed_certified(D1, "weight-fail", 49, 0, &app_pair)),
+			weight: frame_support::weights::Weight::zero(),
+		});
+		assert!(validate_call(app(), &weighted_fail).is_ok());
+		let (paid, ok) = charge_root(app(), &weighted_fail);
+		assert_weight_only(paid, ok, success_of(&weighted_fail), "with_weight");
+	});
+}
+
+fn charge_root(payer: AccountId, call: &RuntimeCall) -> (u128, bool) {
+	let ext = extensions_none();
+	let xt = coali_runtime::UncheckedExtrinsic::new_signed(
+		call.clone(),
+		payer.clone().into(),
+		coali_runtime::Signature::Sr25519(sp_core::sr25519::Signature::from_raw([1u8; 64])),
+		ext,
+	);
+	let len = xt.encoded_size();
+	let info = xt.get_dispatch_info();
+	let pay = ChargeTransactionPayment::from(0);
+	let signed = RuntimeOrigin::signed(payer);
+	let validated = pay
+		.clone()
+		.validate(
+			signed.clone(),
+			call,
+			&info,
+			len,
+			(),
+			&sp_runtime::traits::TxBaseImplication(()),
+			TransactionSource::External,
+		)
+		.expect("validate");
+	let pre = pay.prepare(validated.1, &signed, call, &info, len).expect("prepare");
+	System::set_extrinsic_index(0);
+	let dispatched = call.clone().dispatch(RuntimeOrigin::root());
+	let ok = dispatched.is_ok();
+	let result = dispatched.map(|_| ()).map_err(|e| e.error);
+	ChargeTransactionPayment::post_dispatch_details(
+		pre,
+		&info,
+		&PostDispatchInfo { actual_weight: None, pays_fee: Default::default() },
+		len,
+		&result,
+	)
+	.expect("settle");
+	let paid = System::events()
+		.iter()
+		.rev()
+		.find_map(|record| match &record.event {
+			RuntimeEvent::TransactionPayment(
+				pallet_transaction_payment::Event::TransactionFeePaid { actual_fee, .. },
+			) => Some(*actual_fee),
+			_ => None,
+		})
+		.expect("TransactionFeePaid");
+	(paid, ok)
 }

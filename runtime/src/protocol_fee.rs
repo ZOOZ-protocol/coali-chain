@@ -10,7 +10,9 @@
 //!
 //! Quote, prepaid withdraw and final settlement all walk the same call tree. Level 2 and 3
 //! votes and trusts are refused inside `utility.if_else`, `utility.batch`, `utility.force_batch`,
-//! and `multisig.as_multi` / `approve_as_multi` when the threshold is greater than 1.
+//! `multisig.as_multi` / `approve_as_multi` when the threshold is greater than 1, and under
+//! wrappers that return Ok when the inner call fails: `proxy`, `proxy_announced`, `sudo`,
+//! `sudo_as`, `sudo_unchecked_weight` and `utility.dispatch_as`.
 
 use alloc::vec::Vec;
 use codec::Encode;
@@ -183,13 +185,20 @@ pub fn protocol_inside_if_else(call: &RuntimeCall) -> bool {
 	}
 }
 
-/// Level 2 and 3 votes and trusts may not sit in a partial batch or an open multisig.
-/// `utility.batch_all`, proxy, `as_multi_threshold_1`, `as_derivative`, `dispatch_as` and sudo
-/// stay allowed, including when they wrap `batch_all`.
+/// Level 2 and 3 votes and trusts may not sit in a partial batch, an open multisig, or a
+/// wrapper that returns Ok when the inner call fails.
+/// Still allowed: `batch_all`, `as_multi_threshold_1`, `as_derivative`, `dispatch_as_fallible`
+/// and `with_weight`, including when they wrap `batch_all`.
 pub fn protocol_in_partial_batch_or_open_multisig(call: &RuntimeCall) -> bool {
 	match call {
 		RuntimeCall::Utility(pallet_utility::Call::batch { .. }) |
-		RuntimeCall::Utility(pallet_utility::Call::force_batch { .. }) => contains_protocol(call),
+		RuntimeCall::Utility(pallet_utility::Call::force_batch { .. }) |
+		RuntimeCall::Utility(pallet_utility::Call::dispatch_as { .. }) => contains_protocol(call),
+		RuntimeCall::Proxy(pallet_proxy::Call::proxy { .. }) |
+		RuntimeCall::Proxy(pallet_proxy::Call::proxy_announced { .. }) => contains_protocol(call),
+		RuntimeCall::Sudo(pallet_sudo::Call::sudo { .. }) |
+		RuntimeCall::Sudo(pallet_sudo::Call::sudo_unchecked_weight { .. }) |
+		RuntimeCall::Sudo(pallet_sudo::Call::sudo_as { .. }) => contains_protocol(call),
 		RuntimeCall::Multisig(pallet_multisig::Call::as_multi { threshold, call, .. })
 			if *threshold > 1 =>
 		{
@@ -199,7 +208,6 @@ pub fn protocol_in_partial_batch_or_open_multisig(call: &RuntimeCall) -> bool {
 			calls.iter().any(protocol_in_partial_batch_or_open_multisig)
 		},
 		RuntimeCall::Utility(pallet_utility::Call::as_derivative { call, .. }) |
-		RuntimeCall::Utility(pallet_utility::Call::dispatch_as { call, .. }) |
 		RuntimeCall::Utility(pallet_utility::Call::dispatch_as_fallible { call, .. }) |
 		RuntimeCall::Utility(pallet_utility::Call::with_weight { call, .. }) => {
 			protocol_in_partial_batch_or_open_multisig(call)
@@ -208,17 +216,8 @@ pub fn protocol_in_partial_batch_or_open_multisig(call: &RuntimeCall) -> bool {
 			protocol_in_partial_batch_or_open_multisig(main) ||
 				protocol_in_partial_batch_or_open_multisig(fallback)
 		},
-		RuntimeCall::Proxy(pallet_proxy::Call::proxy { call, .. }) |
-		RuntimeCall::Proxy(pallet_proxy::Call::proxy_announced { call, .. }) => {
-			protocol_in_partial_batch_or_open_multisig(call)
-		},
 		RuntimeCall::Multisig(pallet_multisig::Call::as_multi { call, .. }) |
 		RuntimeCall::Multisig(pallet_multisig::Call::as_multi_threshold_1 { call, .. }) => {
-			protocol_in_partial_batch_or_open_multisig(call)
-		},
-		RuntimeCall::Sudo(pallet_sudo::Call::sudo { call }) |
-		RuntimeCall::Sudo(pallet_sudo::Call::sudo_unchecked_weight { call, .. }) |
-		RuntimeCall::Sudo(pallet_sudo::Call::sudo_as { call, .. }) => {
 			protocol_in_partial_batch_or_open_multisig(call)
 		},
 		_ => false,
