@@ -5,8 +5,9 @@
 //!   whatever the market price. Heavier transactions cost proportionally more. The oracle is
 //!   held to a price range, a maximum change per update and a minimum time between updates, so
 //!   a manipulated market cannot make fees free or unpayable; fees never fall below `MinFee`.
-//! - **Fee split.** Each fee goes to the block author, the foundation and the app that generated
-//!   the transaction (`FeeSplit`, default 60/20/20). Without a known app, that share refills Fuel.
+//! - **Fee split.** Level 1 fees go to the block author, the foundation share is burned, and the
+//!   app share goes to the app that generated the transaction (`FeeSplit`, default 60/20/20).
+//!   Without a known app, the app share is burned too. Levels 2 and 3 use their own splits.
 //! - **Block rewards.** The block author also receives a reward from the Fuel reservoir, sized
 //!   to pay each active validator `ValidatorRewardMicroUsd` per month (a server's cost) at the
 //!   oracle price, whatever the number of votes. `BlockReward`, halved every `HalvingInterval`
@@ -141,7 +142,8 @@ pub mod pallet {
 	#[pallet::storage]
 	pub type TargetFeeMicroUsd<T> = StorageValue<_, u64, ValueQuery>;
 
-	/// Share of each fee for (block author, foundation); the app gets the rest.
+	/// Level 1 share of each fee for (block author, foundation). The foundation share is burned.
+	/// The app gets the rest, or that rest is burned when the payer has no app.
 	#[pallet::storage]
 	pub type FeeSplit<T> = StorageValue<_, (Percent, Percent), ValueQuery>;
 
@@ -180,7 +182,8 @@ pub mod pallet {
 			min_micro_usd: 1_000,
 			max_micro_usd: 100_000_000,
 			max_change: Percent::from_percent(20),
-			min_interval: 3_600u32.into(),
+			// 600 blocks × 6 s = 1 hour, so the oracle can republish at least hourly.
+			min_interval: 600u32.into(),
 		}
 	}
 
@@ -189,9 +192,71 @@ pub mod pallet {
 	pub type PriceLimitsOf<T: Config> =
 		StorageValue<_, PriceLimits<BlockNumberFor<T>>, ValueQuery, DefaultPriceLimits<T>>;
 
-	/// Block of the last price published by the oracle.
+	/// Block of the last price published by the oracle or the admin.
 	#[pallet::storage]
 	pub type LastOracleUpdate<T: Config> = StorageValue<_, BlockNumberFor<T>, OptionQuery>;
+
+	#[pallet::type_value]
+	pub fn DefaultLevel2Fee() -> u64 {
+		200_000
+	}
+	/// Flat fee of a KYC vote or trust without anti-duplicate, in millionths of a dollar.
+	#[pallet::storage]
+	pub type Level2FeeMicroUsd<T> = StorageValue<_, u64, ValueQuery, DefaultLevel2Fee>;
+
+	#[pallet::type_value]
+	pub fn DefaultLevel3Fee() -> u64 {
+		500_000
+	}
+	/// Flat fee of a full-protocol vote or trust, in millionths of a dollar.
+	#[pallet::storage]
+	pub type Level3FeeMicroUsd<T> = StorageValue<_, u64, ValueQuery, DefaultLevel3Fee>;
+
+	#[pallet::type_value]
+	pub fn DefaultLevel2Split() -> (Percent, Percent) {
+		(Percent::from_percent(15), Percent::from_percent(85))
+	}
+	/// Level 2 split: (block author, burned). The two shares must add to 100%.
+	#[pallet::storage]
+	pub type Level2Split<T> = StorageValue<_, (Percent, Percent), ValueQuery, DefaultLevel2Split>;
+
+	#[pallet::type_value]
+	pub fn DefaultLevel3Split() -> (Percent, Percent, Percent) {
+		(Percent::from_percent(15), Percent::from_percent(20), Percent::from_percent(65))
+	}
+	/// Level 3 split: (block author, app, foundation). The three shares must add to 100%.
+	#[pallet::storage]
+	pub type Level3Split<T> = StorageValue<_, (Percent, Percent, Percent), ValueQuery, DefaultLevel3Split>;
+
+	#[pallet::type_value]
+	pub fn DefaultLevel3FoundationBurn() -> Percent {
+		Percent::from_percent(50)
+	}
+	/// Share of the level 3 foundation amount that is burned; the rest goes to the foundation.
+	#[pallet::storage]
+	pub type Level3FoundationBurn<T> = StorageValue<_, Percent, ValueQuery, DefaultLevel3FoundationBurn>;
+
+	#[pallet::type_value]
+	pub fn DefaultMaxPriceAge() -> u32 {
+		14_400
+	}
+	/// Blocks after which a price is too old for level 2 and 3 votes and trusts (24 h at 6 s).
+	#[pallet::storage]
+	pub type MaxPriceAge<T> = StorageValue<_, u32, ValueQuery, DefaultMaxPriceAge>;
+
+	/// ZOOZ burned from level 1 fees.
+	#[pallet::storage]
+	pub type BurnedLevel1<T> = StorageValue<_, u128, ValueQuery>;
+	/// ZOOZ burned from level 2 fees.
+	#[pallet::storage]
+	pub type BurnedLevel2<T> = StorageValue<_, u128, ValueQuery>;
+	/// ZOOZ burned from level 3 fees.
+	#[pallet::storage]
+	pub type BurnedLevel3<T> = StorageValue<_, u128, ValueQuery>;
+
+	/// Fee parts of the transaction being settled.
+	#[pallet::storage]
+	pub type FeeSettlement<T> = StorageValue<_, (u128, u128, u128), OptionQuery>;
 
 	#[pallet::type_value]
 	pub fn DefaultMinFee<T: Config>() -> u128 {
@@ -274,6 +339,13 @@ pub mod pallet {
 		AppChosen { who: T::AccountId, app: Option<T::AccountId> },
 		PriceLimitsSet { limits: PriceLimits<BlockNumberFor<T>> },
 		MinFeeSet { amount: u128 },
+		Level2FeeSet { micro_usd: u64 },
+		Level3FeeSet { micro_usd: u64 },
+		Level2SplitSet { author: Percent, burned: Percent },
+		Level3SplitSet { author: Percent, app: Percent, foundation: Percent },
+		Level3FoundationBurnSet { burned: Percent },
+		MaxPriceAgeSet { blocks: u32 },
+		Burned { level: u8, amount: u128 },
 	}
 
 	#[pallet::error]
@@ -288,6 +360,7 @@ pub mod pallet {
 		/// The oracle published again before the minimum interval.
 		PriceUpdateTooSoon,
 		BadPriceLimits,
+		SplitNot100,
 	}
 
 	#[pallet::hooks]
@@ -295,6 +368,16 @@ pub mod pallet {
 		fn on_initialize(n: BlockNumberFor<T>) -> Weight {
 			Self::reward_author(n);
 			T::DbWeight::get().reads_writes(8, 2)
+		}
+
+		fn on_runtime_upgrade() -> Weight {
+			// Live chains still store the old 3_600-block interval (~6 h). Hourly updates need 600.
+			PriceLimitsOf::<T>::mutate(|limits| {
+				if limits.min_interval == 3_600u32.into() {
+					limits.min_interval = 600u32.into();
+				}
+			});
+			T::DbWeight::get().reads_writes(1, 1)
 		}
 	}
 
@@ -316,8 +399,8 @@ pub mod pallet {
 				(limits.min_micro_usd..=limits.max_micro_usd).contains(&micro_usd),
 				Error::<T>::PriceOutOfRange
 			);
+			let now = frame_system::Pallet::<T>::block_number();
 			if !by_admin {
-				let now = frame_system::Pallet::<T>::block_number();
 				if let Some(last) = LastOracleUpdate::<T>::get() {
 					ensure!(now >= last.saturating_add(limits.min_interval), Error::<T>::PriceUpdateTooSoon);
 				}
@@ -326,8 +409,8 @@ pub mod pallet {
 					let allowed = limits.max_change.mul_ceil(current);
 					ensure!(micro_usd.abs_diff(current) <= allowed, Error::<T>::PriceChangeTooLarge);
 				}
-				LastOracleUpdate::<T>::put(now);
 			}
+			LastOracleUpdate::<T>::put(now);
 			PriceMicroUsd::<T>::put(micro_usd);
 			Self::deposit_event(Event::PriceSet { micro_usd });
 			Ok(())
@@ -445,6 +528,70 @@ pub mod pallet {
 			Self::deposit_event(Event::AppChosen { who, app });
 			Ok(())
 		}
+
+		#[pallet::call_index(11)]
+		#[pallet::weight(T::DbWeight::get().writes(1))]
+		pub fn set_level2_fee(origin: OriginFor<T>, micro_usd: u64) -> DispatchResult {
+			T::AdminOrigin::ensure_origin(origin)?;
+			Level2FeeMicroUsd::<T>::put(micro_usd);
+			Self::deposit_event(Event::Level2FeeSet { micro_usd });
+			Ok(())
+		}
+
+		#[pallet::call_index(12)]
+		#[pallet::weight(T::DbWeight::get().writes(1))]
+		pub fn set_level3_fee(origin: OriginFor<T>, micro_usd: u64) -> DispatchResult {
+			T::AdminOrigin::ensure_origin(origin)?;
+			Level3FeeMicroUsd::<T>::put(micro_usd);
+			Self::deposit_event(Event::Level3FeeSet { micro_usd });
+			Ok(())
+		}
+
+		#[pallet::call_index(13)]
+		#[pallet::weight(T::DbWeight::get().writes(1))]
+		pub fn set_level2_split(origin: OriginFor<T>, author: Percent, burned: Percent) -> DispatchResult {
+			T::AdminOrigin::ensure_origin(origin)?;
+			ensure!(author.deconstruct() as u16 + burned.deconstruct() as u16 == 100, Error::<T>::SplitNot100);
+			Level2Split::<T>::put((author, burned));
+			Self::deposit_event(Event::Level2SplitSet { author, burned });
+			Ok(())
+		}
+
+		#[pallet::call_index(14)]
+		#[pallet::weight(T::DbWeight::get().writes(1))]
+		pub fn set_level3_split(
+			origin: OriginFor<T>,
+			author: Percent,
+			app: Percent,
+			foundation: Percent,
+		) -> DispatchResult {
+			T::AdminOrigin::ensure_origin(origin)?;
+			ensure!(
+				author.deconstruct() as u16 + app.deconstruct() as u16 + foundation.deconstruct() as u16 == 100,
+				Error::<T>::SplitNot100
+			);
+			Level3Split::<T>::put((author, app, foundation));
+			Self::deposit_event(Event::Level3SplitSet { author, app, foundation });
+			Ok(())
+		}
+
+		#[pallet::call_index(15)]
+		#[pallet::weight(T::DbWeight::get().writes(1))]
+		pub fn set_level3_foundation_burn(origin: OriginFor<T>, burned: Percent) -> DispatchResult {
+			T::AdminOrigin::ensure_origin(origin)?;
+			Level3FoundationBurn::<T>::put(burned);
+			Self::deposit_event(Event::Level3FoundationBurnSet { burned });
+			Ok(())
+		}
+
+		#[pallet::call_index(16)]
+		#[pallet::weight(T::DbWeight::get().writes(1))]
+		pub fn set_max_price_age(origin: OriginFor<T>, blocks: u32) -> DispatchResult {
+			T::AdminOrigin::ensure_origin(origin)?;
+			MaxPriceAge::<T>::put(blocks);
+			Self::deposit_event(Event::MaxPriceAgeSet { blocks });
+			Ok(())
+		}
 	}
 
 	impl<T: Config> Pallet<T> {
@@ -456,6 +603,32 @@ pub mod pallet {
 		pub fn target_fee() -> u128 {
 			let price = PriceMicroUsd::<T>::get().max(1) as u128;
 			((TargetFeeMicroUsd::<T>::get() as u128).saturating_mul(T::Unit::get()) / price).max(MinFee::<T>::get())
+		}
+
+		/// ZOOZ amount worth `micro_usd` at the current price. Protocol flats are not floored by `MinFee`.
+		pub fn zooz_for_micro_usd(micro_usd: u64) -> u128 {
+			let price = PriceMicroUsd::<T>::get().max(1) as u128;
+			(micro_usd as u128).saturating_mul(T::Unit::get()) / price
+		}
+
+		pub fn level2_fee() -> u128 {
+			Self::zooz_for_micro_usd(Level2FeeMicroUsd::<T>::get())
+		}
+
+		pub fn level3_fee() -> u128 {
+			Self::zooz_for_micro_usd(Level3FeeMicroUsd::<T>::get())
+		}
+
+		/// True when a price was published and is not older than `MaxPriceAge`.
+		pub fn price_fresh() -> bool {
+			let Some(last) = LastOracleUpdate::<T>::get() else { return false };
+			let now = frame_system::Pallet::<T>::block_number();
+			now <= last.saturating_add(MaxPriceAge::<T>::get().into())
+		}
+
+		/// Records how the fee about to be deposited is split across the three levels.
+		pub fn set_fee_settlement(level1: u128, level2: u128, level3: u128) {
+			FeeSettlement::<T>::put((level1, level2, level3));
 		}
 
 		pub fn weight_fee(ref_time: u64) -> u128 {
@@ -544,13 +717,84 @@ pub mod pallet {
 
 		pub(crate) fn distribute(fee: CreditOf<T>) {
 			let total = fee.peek();
+			let (mut level1, level2, level3) = FeeSettlement::<T>::take().unwrap_or((total, 0, 0));
+			let assigned = level1.saturating_add(level2).saturating_add(level3);
+			if assigned < total {
+				level1 = level1.saturating_add(total - assigned);
+			}
+			let (c1, rest) = fee.split(level1.min(total));
+			let rest_total = rest.peek();
+			let (c2, c3) = rest.split(level2.min(rest_total));
+			Self::split_level1(c1);
+			Self::split_level2(c2);
+			Self::split_level3(c3);
+		}
+
+		fn split_level1(fee: CreditOf<T>) {
+			let total = fee.peek();
+			if total.is_zero() {
+				let _ = fee.drop_zero();
+				return;
+			}
 			let (author_share, foundation_share) = FeeSplit::<T>::get();
 			let (to_author, rest) = fee.split(author_share * total);
 			let (to_foundation, to_app) = rest.split(foundation_share * total);
-			let app = FeePayer::<T>::get().and_then(|p| Self::app_of(&p));
 			Self::pay(T::BlockAuthor::get(), to_author);
-			Self::pay(Foundation::<T>::get(), to_foundation);
-			Self::pay(app, to_app);
+			Self::burn(to_foundation, 1);
+			let app = FeePayer::<T>::get().and_then(|p| Self::app_of(&p));
+			match app {
+				Some(app) => Self::pay(Some(app), to_app),
+				None => Self::burn(to_app, 1),
+			}
+		}
+
+		fn split_level2(fee: CreditOf<T>) {
+			let total = fee.peek();
+			if total.is_zero() {
+				let _ = fee.drop_zero();
+				return;
+			}
+			let (author_share, _) = Level2Split::<T>::get();
+			let (to_author, burned) = fee.split(author_share * total);
+			Self::pay(T::BlockAuthor::get(), to_author);
+			Self::burn(burned, 2);
+		}
+
+		fn split_level3(fee: CreditOf<T>) {
+			let total = fee.peek();
+			if total.is_zero() {
+				let _ = fee.drop_zero();
+				return;
+			}
+			let (author_share, app_share, _) = Level3Split::<T>::get();
+			let (to_author, rest) = fee.split(author_share * total);
+			let (to_app, to_foundation) = rest.split(app_share * total);
+			Self::pay(T::BlockAuthor::get(), to_author);
+			let app = FeePayer::<T>::get().and_then(|p| Self::app_of(&p));
+			match app {
+				Some(app) => Self::pay(Some(app), to_app),
+				None => Self::burn(to_app, 3),
+			}
+			let foundation_total = to_foundation.peek();
+			let burn_share = Level3FoundationBurn::<T>::get() * foundation_total;
+			let (burned, kept) = to_foundation.split(burn_share);
+			Self::burn(burned, 3);
+			Self::pay(Foundation::<T>::get(), kept);
+		}
+
+		fn burn(credit: CreditOf<T>, level: u8) {
+			let amount = credit.peek();
+			if amount.is_zero() {
+				let _ = credit.drop_zero();
+				return;
+			}
+			drop(credit);
+			match level {
+				1 => BurnedLevel1::<T>::mutate(|n| *n = n.saturating_add(amount)),
+				2 => BurnedLevel2::<T>::mutate(|n| *n = n.saturating_add(amount)),
+				_ => BurnedLevel3::<T>::mutate(|n| *n = n.saturating_add(amount)),
+			}
+			Self::deposit_event(Event::Burned { level, amount });
 		}
 
 		/// Pays `to`, or Fuel when `to` is unknown or cannot receive it (below the existential deposit).
@@ -655,6 +899,7 @@ where
 			liquidity_info,
 		);
 		FeePayer::<T>::kill();
+		FeeSettlement::<T>::kill();
 		result
 	}
 

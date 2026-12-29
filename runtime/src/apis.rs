@@ -185,12 +185,10 @@ impl_runtime_apis! {
 			len: u32,
 		) -> pallet_transaction_payment_rpc_runtime_api::RuntimeDispatchInfo<Balance> {
 			let pq = if uxt.is_bare() { 0 } else { super::extrinsic_pq_bytes(&uxt) };
+			let call = uxt.function.clone();
+			let dispatch = frame_support::dispatch::GetDispatchInfo::get_dispatch_info(&call);
 			let mut info = TransactionPayment::query_info(uxt, len);
-			if pq > 0 {
-				info.partial_fee = info.partial_fee.saturating_sub(
-					pallet_zooz_economy::Pallet::<Runtime>::pq_length_discount(len, pq),
-				);
-			}
+			info.partial_fee = super::protocol_fee::success_fee(&call, len, &dispatch, pq);
 			info
 		}
 		fn query_fee_details(
@@ -198,12 +196,14 @@ impl_runtime_apis! {
 			len: u32,
 		) -> pallet_transaction_payment::FeeDetails<Balance> {
 			let pq = if uxt.is_bare() { 0 } else { super::extrinsic_pq_bytes(&uxt) };
+			let call = uxt.function.clone();
+			let dispatch = frame_support::dispatch::GetDispatchInfo::get_dispatch_info(&call);
+			let fee = super::protocol_fee::success_fee(&call, len, &dispatch, pq);
 			let mut details = TransactionPayment::query_fee_details(uxt, len);
-			if pq > 0 {
-				if let Some(inclusion) = details.inclusion_fee.as_mut() {
-					let discount = pallet_zooz_economy::Pallet::<Runtime>::pq_length_discount(len, pq);
-					inclusion.len_fee = inclusion.len_fee.saturating_sub(discount);
-				}
+			if let Some(inclusion) = details.inclusion_fee.as_mut() {
+				inclusion.base_fee = 0;
+				inclusion.len_fee = 0;
+				inclusion.adjusted_weight_fee = fee;
 			}
 			details
 		}
@@ -223,12 +223,9 @@ impl_runtime_apis! {
 			len: u32,
 		) -> pallet_transaction_payment::RuntimeDispatchInfo<Balance> {
 			let pq = super::call_pq_bytes(&call);
-			let mut info = TransactionPayment::query_call_info(call, len);
-			if pq > 0 {
-				info.partial_fee = info.partial_fee.saturating_sub(
-					pallet_zooz_economy::Pallet::<Runtime>::pq_length_discount(len, pq),
-				);
-			}
+			let dispatch = frame_support::dispatch::GetDispatchInfo::get_dispatch_info(&call);
+			let mut info = TransactionPayment::query_call_info(call.clone(), len);
+			info.partial_fee = super::protocol_fee::success_fee(&call, len, &dispatch, pq);
 			info
 		}
 		fn query_call_fee_details(
@@ -236,12 +233,13 @@ impl_runtime_apis! {
 			len: u32,
 		) -> pallet_transaction_payment::FeeDetails<Balance> {
 			let pq = super::call_pq_bytes(&call);
+			let dispatch = frame_support::dispatch::GetDispatchInfo::get_dispatch_info(&call);
+			let fee = super::protocol_fee::success_fee(&call, len, &dispatch, pq);
 			let mut details = TransactionPayment::query_call_fee_details(call, len);
-			if pq > 0 {
-				if let Some(inclusion) = details.inclusion_fee.as_mut() {
-					let discount = pallet_zooz_economy::Pallet::<Runtime>::pq_length_discount(len, pq);
-					inclusion.len_fee = inclusion.len_fee.saturating_sub(discount);
-				}
+			if let Some(inclusion) = details.inclusion_fee.as_mut() {
+				inclusion.base_fee = 0;
+				inclusion.len_fee = 0;
+				inclusion.adjusted_weight_fee = fee;
 			}
 			details
 		}

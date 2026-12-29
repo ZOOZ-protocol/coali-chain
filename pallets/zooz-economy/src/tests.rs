@@ -61,9 +61,10 @@ fn oracle_moves_the_price_within_limits_only() {
 		assert_noop!(ZoozEconomy::set_price(oracle(), 25_000_000), Error::<Test>::PriceChangeTooLarge);
 		assert_noop!(ZoozEconomy::set_price(oracle(), 2_500), Error::<Test>::PriceChangeTooLarge);
 		assert_ok!(ZoozEconomy::set_price(oracle(), 300_000));
-		// Then it must wait min_interval blocks.
+		assert_eq!(crate::LastOracleUpdate::<Test>::get(), Some(0));
+		// Then it must wait min_interval blocks (600 = 1 hour).
 		assert_noop!(ZoozEconomy::set_price(oracle(), 310_000), Error::<Test>::PriceUpdateTooSoon);
-		System::set_block_number(1 + 3_600);
+		System::set_block_number(600);
 		assert_ok!(ZoozEconomy::set_price(oracle(), 240_000));
 		// Absurd prices are refused to everyone, the admin included.
 		assert_noop!(ZoozEconomy::set_price(RuntimeOrigin::root(), u64::MAX), Error::<Test>::PriceOutOfRange);
@@ -196,25 +197,33 @@ fn pay_fee(payer: u64, amount: u128) {
 fn app_fees_are_split_60_20_20() {
 	new_test_ext().execute_with(|| {
 		let app_before = free(APP);
+		let issued = Balances::total_issuance();
 		pay_fee(APP, 10 * UNIT);
 		assert_eq!(free(AUTHOR), 6 * UNIT);
-		assert_eq!(free(FOUNDATION), 102 * UNIT);
+		assert_eq!(free(FOUNDATION), 100 * UNIT);
 		assert_eq!(free(APP), app_before - 10 * UNIT + 2 * UNIT);
+		assert_eq!(Balances::total_issuance(), issued - 2 * UNIT);
+		assert_eq!(crate::BurnedLevel1::<Test>::get(), 2 * UNIT);
 	});
 }
 
 #[test]
-fn user_fees_credit_the_chosen_app_else_fuel() {
+fn user_fees_credit_the_chosen_app_else_burn_the_app_share() {
 	new_test_ext().execute_with(|| {
 		let fuel_before = free(fuel());
+		let issued = Balances::total_issuance();
 		pay_fee(USER, 10 * UNIT);
-		assert_eq!(free(fuel()), fuel_before + 2 * UNIT);
+		assert_eq!(free(fuel()), fuel_before);
+		assert_eq!(Balances::total_issuance(), issued - 4 * UNIT);
+		assert_eq!(crate::BurnedLevel1::<Test>::get(), 4 * UNIT);
 
 		assert_noop!(ZoozEconomy::choose_app(RuntimeOrigin::signed(USER), Some(USER)), Error::<Test>::NotAnApp);
 		assert_ok!(ZoozEconomy::choose_app(RuntimeOrigin::signed(USER), Some(APP)));
 		let app_before = free(APP);
+		let issued = Balances::total_issuance();
 		pay_fee(USER, 10 * UNIT);
 		assert_eq!(free(APP), app_before + 2 * UNIT);
+		assert_eq!(Balances::total_issuance(), issued - 2 * UNIT);
 	});
 }
 
@@ -230,9 +239,66 @@ fn split_is_adjustable() {
 			Percent::from_percent(50),
 			Percent::from_percent(30)
 		));
+		let issued = Balances::total_issuance();
 		pay_fee(APP, 10 * UNIT);
 		assert_eq!(free(AUTHOR), 5 * UNIT);
-		assert_eq!(free(FOUNDATION), 103 * UNIT);
+		assert_eq!(free(FOUNDATION), 100 * UNIT);
+		assert_eq!(Balances::total_issuance(), issued - 3 * UNIT);
+	});
+}
+
+#[test]
+fn admin_set_price_counts_as_an_oracle_update() {
+	new_test_ext().execute_with(|| {
+		assert!(crate::LastOracleUpdate::<Test>::get().is_none());
+		assert!(!Economy::price_fresh());
+		assert_ok!(ZoozEconomy::set_price(RuntimeOrigin::root(), 300_000));
+		assert_eq!(crate::LastOracleUpdate::<Test>::get(), Some(0));
+		assert!(Economy::price_fresh());
+		System::set_block_number(14_400);
+		assert!(Economy::price_fresh());
+		System::set_block_number(14_401);
+		assert!(!Economy::price_fresh());
+	});
+}
+
+#[test]
+fn level2_and_level3_splits_burn_and_pay_as_specified() {
+	new_test_ext().execute_with(|| {
+		assert_eq!(Economy::level2_fee(), 200_000 * UNIT / 250_000);
+		assert_eq!(Economy::level3_fee(), 500_000 * UNIT / 250_000);
+
+		let issued = Balances::total_issuance();
+		let fee2 = 10 * UNIT;
+		crate::Pallet::<Test>::set_fee_settlement(0, fee2, 0);
+		pay_fee(APP, fee2);
+		assert_eq!(free(AUTHOR), UNIT + UNIT / 2);
+		assert_eq!(crate::BurnedLevel2::<Test>::get(), 8 * UNIT + UNIT / 2);
+		assert_eq!(Balances::total_issuance(), issued - (8 * UNIT + UNIT / 2));
+
+		let issued = Balances::total_issuance();
+		let foundation_before = free(FOUNDATION);
+		let app_before = free(APP);
+		let fee3 = 10 * UNIT;
+		crate::Pallet::<Test>::set_fee_settlement(0, 0, fee3);
+		pay_fee(APP, fee3);
+		assert_eq!(free(AUTHOR), 3 * UNIT);
+		assert_eq!(free(APP), app_before - fee3 + 2 * UNIT);
+		assert_eq!(crate::BurnedLevel3::<Test>::get(), 3 * UNIT + UNIT / 4);
+		assert_eq!(free(FOUNDATION), foundation_before + 3 * UNIT + UNIT / 4);
+		assert_eq!(Balances::total_issuance(), issued - (3 * UNIT + UNIT / 4));
+	});
+}
+
+#[test]
+fn missing_app_burns_the_level3_builder_share() {
+	new_test_ext().execute_with(|| {
+		let issued = Balances::total_issuance();
+		crate::Pallet::<Test>::set_fee_settlement(0, 0, 10 * UNIT);
+		pay_fee(USER, 10 * UNIT);
+		// 1.5 author + 3.25 foundation kept; 2 app + 3.25 foundation burned.
+		assert_eq!(Balances::total_issuance(), issued - (5 * UNIT + UNIT / 4));
+		assert_eq!(crate::BurnedLevel3::<Test>::get(), 5 * UNIT + UNIT / 4);
 	});
 }
 

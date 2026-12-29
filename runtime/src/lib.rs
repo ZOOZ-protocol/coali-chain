@@ -9,6 +9,7 @@ mod benchmarks;
 mod charge;
 pub mod configs;
 pub mod pq_fee;
+pub mod protocol_fee;
 #[cfg(feature = "pq-poc")]
 pub mod pq_poc;
 
@@ -83,8 +84,9 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	// The public catalog is added afterwards in sudo batches, not in the upgrade block.
 	// 217: KYC without person code or person country, certified tickets, two exclusive
 	// counts, end date changeable until the first vote, KYC erasure by the holder.
-	// Local only. No setCode. Testnet stays on 213 until Lev's go, tests and a rehearsal.
-	spec_version: 217,
+	// 218: three fee levels, burns, and a 24 h oracle age for KYC votes and trusts.
+	// Local only. No setCode.
+	spec_version: 218,
 	impl_version: 1,
 	apis: apis::RUNTIME_API_VERSIONS,
 	// 4: TxExtension adds CheckPqSignature (durable ML-DSA-65 account keys).

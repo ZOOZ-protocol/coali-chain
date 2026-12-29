@@ -143,7 +143,7 @@ fn metadata_has(needle: &[u8]) -> bool {
 #[test]
 fn t01_runtime_is_217_and_migrations_from_213_layout_run() {
 	ext().execute_with(|| {
-		assert_eq!(coali_runtime::VERSION.spec_version, 217);
+		assert_eq!(coali_runtime::VERSION.spec_version, 218);
 		register();
 		let (voter, sig) = signed_vote("mig-voter", [7; 32]);
 		assert_ok!(CoaliLedger::record_vote(

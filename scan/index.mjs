@@ -1010,7 +1010,7 @@ async function estimatedHybridVoteUsd(priceMicro, targetMicro) {
 
 const routes = {
   async stats() {
-    const [best, validators, issuance, minTrust, price, targetFee, split, reward, halving, monthly, fuel, names] = await Promise.all([
+    const [best, validators, issuance, minTrust, price, targetFee, split, reward, halving, monthly, level2Fee, level3Fee, burned1, burned2, burned3, fuel, names] = await Promise.all([
       api.rpc.chain.getHeader(),
       api.query.session.validators(),
       api.query.balances.totalIssuance(),
@@ -1022,6 +1022,11 @@ const routes = {
       api.query.zoozEconomy.halvingInterval(),
       // Absent before runtime 206 (flat block reward).
       api.query.zoozEconomy.validatorRewardMicroUsd?.() ?? null,
+      api.query.zoozEconomy.level2FeeMicroUsd?.() ?? null,
+      api.query.zoozEconomy.level3FeeMicroUsd?.() ?? null,
+      api.query.zoozEconomy.burnedLevel1?.() ?? null,
+      api.query.zoozEconomy.burnedLevel2?.() ?? null,
+      api.query.zoozEconomy.burnedLevel3?.() ?? null,
       api.query.system.account(bucketAddr(BUCKETS.Fuel)),
       labels(),
     ]);
@@ -1060,10 +1065,19 @@ const routes = {
       validators: validators.map((v) => encodeAddress(v, SS58)),
       minTrust: minTrust.toNumber(),
       issuance: issuance.toString(),
+      created: (770_000_000n * 10n ** BigInt(token.decimals)).toString(),
+      burned: (770_000_000n * 10n ** BigInt(token.decimals) - issuance.toBigInt()).toString(),
+      burnedByLevel: {
+        level1: burned1?.toString?.() ?? "0",
+        level2: burned2?.toString?.() ?? "0",
+        level3: burned3?.toString?.() ?? "0",
+      },
       economy: {
         priceUsd: price.toNumber() / 1e6,
         priceUpdated: priceAt?.ts ?? null,
         targetFeeUsd: targetFee.toNumber() / 1e6,
+        level2FeeUsd: level2Fee ? level2Fee.toNumber() / 1e6 : 0.2,
+        level3FeeUsd: level3Fee ? level3Fee.toNumber() / 1e6 : 0.5,
         voteFeeUsd: recentVoteFeeUsd(price.toNumber() / 1e6) ?? await estimatedHybridVoteUsd(price.toBigInt(), targetFee.toBigInt()),
         split: { author: split[0].toNumber(), foundation: split[1].toNumber(), app: 100 - split[0].toNumber() - split[1].toNumber() },
         blockReward: perBlock.toString(),

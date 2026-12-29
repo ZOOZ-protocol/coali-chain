@@ -1,15 +1,16 @@
 // ZOOZ price oracle: samples the PancakeSwap ZOOZ/USDT pool on BSC through several RPC
-// providers and publishes the median of the last PRICE_WINDOW_H hours on chain
-// (zoozEconomy.setPrice, signed by the oracle account), so fees stay pegged to the dollar.
+// providers and publishes a short TWAP on chain (zoozEconomy.setPrice, signed by the oracle
+// account), so fees stay pegged to the dollar.
 //
-// A single block of pool manipulation barely moves a 24-hour median; the chain also caps each
-// update (maximum change, minimum interval, price range: zoozEconomy.priceLimitsOf), and the
-// oracle walks towards the median within those caps. Samples are kept on disk so that a
-// restart does not reset the window.
+// The median of the last few minutes ignores a single-block pool spike. The chain also caps
+// each update (maximum change, minimum interval, price range: zoozEconomy.priceLimitsOf).
+// The oracle republishes when the price moves by 1% or more, and at least once an hour so
+// the 24-hour freshness window never expires on a quiet market.
 //
-// Env: PRICE_INTERVAL_H (default 6, 0 disables), PRICE_SAMPLE_MIN (default 15),
-//      PRICE_WINDOW_H (default 24), PRICE_MIN_SAMPLES (default 24), PRICE_MIN_CHANGE_PCT (default 1),
-//      PRICE_STATE (default /data/price-samples.json), BSC_RPC (comma-separated), ZOOZ_PAIR, ZOOZ_TOKEN.
+// Env: PRICE_INTERVAL_H (default 1/12 = 5 min check, 0 disables), PRICE_SAMPLE_MIN (default 1),
+//      PRICE_WINDOW_H (default 0.25), PRICE_MIN_SAMPLES (default 5), PRICE_MIN_CHANGE_PCT (default 1),
+//      PRICE_MAX_AGE_H (default 1), PRICE_STATE (default /data/price-samples.json),
+//      BSC_RPC (comma-separated), ZOOZ_PAIR, ZOOZ_TOKEN.
 
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -81,11 +82,12 @@ export function nextPrice(current, target, limits) {
 }
 
 export function startPriceOracle(api, signer, log) {
-  const hours = Number(process.env.PRICE_INTERVAL_H ?? 6);
-  const sampleMin = Number(process.env.PRICE_SAMPLE_MIN ?? 15);
-  const windowMs = Number(process.env.PRICE_WINDOW_H ?? 24) * 3600_000;
-  const minSamples = Number(process.env.PRICE_MIN_SAMPLES ?? 24);
+  const hours = Number(process.env.PRICE_INTERVAL_H ?? 1 / 12);
+  const sampleMin = Number(process.env.PRICE_SAMPLE_MIN ?? 1);
+  const windowMs = Number(process.env.PRICE_WINDOW_H ?? 0.25) * 3600_000;
+  const minSamples = Number(process.env.PRICE_MIN_SAMPLES ?? 5);
   const minChange = Number(process.env.PRICE_MIN_CHANGE_PCT ?? 1);
+  const maxAgeMs = Number(process.env.PRICE_MAX_AGE_H ?? 1) * 3600_000;
   if (!(hours > 0)) return log("price oracle disabled");
   let samples = loadSamples();
 
@@ -109,7 +111,11 @@ export function startPriceOracle(api, signer, log) {
     };
     const price = nextPrice(current, target, limits);
     const change = current ? (Math.abs(price - current) / current) * 100 : 100;
-    if (change < minChange) return log(`ZOOZ $${price / 1e6} (unchanged, ${change.toFixed(2)}%, ${recent.length} samples)`);
+    const last = await api.query.zoozEconomy.lastOracleUpdate();
+    const header = await api.rpc.chain.getHeader();
+    const ageBlocks = last.isSome ? header.number.toNumber() - last.unwrap().toNumber() : Number.POSITIVE_INFINITY;
+    const stale = ageBlocks * 6_000 >= maxAgeMs;
+    if (change < minChange && !stale) return log(`ZOOZ $${price / 1e6} (unchanged, ${change.toFixed(2)}%, ${recent.length} samples)`);
     await new Promise((resolve, reject) => {
       api.tx.zoozEconomy
         .setPrice(price)
@@ -128,13 +134,12 @@ export function startPriceOracle(api, signer, log) {
   const runSample = () => sample().catch((e) => log("price sample error:", e.message));
   runSample();
   setInterval(runSample, sampleMin * 60_000);
-  // Publication time drifts by up to 30 minutes so that it cannot be predicted.
   const schedule = () =>
     setTimeout(() => {
       update().catch((e) => log("price oracle error:", e.message));
       schedule();
-    }, hours * 3600_000 + Math.floor(Math.random() * 1800_000));
+    }, hours * 3600_000);
   setTimeout(() => update().catch((e) => log("price oracle error:", e.message)), 60_000);
   schedule();
-  log(`price oracle: PancakeSwap ${PAIR}, ${sampleMin}-min samples, ${windowMs / 3600_000} h median, every ~${hours} h, signer ${signer.address}`);
+  log(`price oracle: PancakeSwap ${PAIR}, ${sampleMin}-min samples, ${windowMs / 3600_000} h TWAP, check every ${hours} h, signer ${signer.address}`);
 }

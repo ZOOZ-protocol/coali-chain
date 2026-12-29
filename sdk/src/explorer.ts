@@ -18,12 +18,20 @@ export interface Stats {
   accounts: number;
   validators: string[];
   minTrust: number;
-  /** Total supply in planck. */
+  /** Circulating supply in planck. */
   issuance: string;
+  /** Genesis creation, always 770 000 000 ZOOZ, in planck. */
+  created?: string;
+  /** created − issuance, including the 10 356 360 ZOOZ burned on BSC, in planck. */
+  burned?: string;
+  burnedByLevel?: { level1: string; level2: string; level3: string };
   economy: {
     priceUsd: number;
     priceUpdated: number | null;
     targetFeeUsd: number;
+    level2FeeUsd?: number;
+    level3FeeUsd?: number;
+    voteFeeUsd?: number;
     split: { author: number; foundation: number; app: number };
     /** Reward of the next block, in planck: the dollar-pegged validator reward, capped. */
     blockReward: string;

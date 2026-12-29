@@ -28,7 +28,21 @@ const DELAY = Number(process.env.FORCED_DELAY ?? 5);
 const INTERVAL = Number(process.env.INTERVAL_S ?? 30) * 1000;
 
 await cryptoWaitReady();
-const api = await ApiPromise.create({ provider: new WsProvider(process.env.CHAIN_WS ?? "ws://127.0.0.1:9944"), noInitWarn: true });
+// Same CheckPqSignature registration as the relayer. Without it, setPrice traps with
+// "wasm unreachable" and the oracle never publishes.
+const CHECK_PQ_SIGNED_EXTENSIONS = {
+  AuthorizeCall: { extrinsic: {}, payload: {} },
+  CheckPqSignature: { extrinsic: { mldsaSig: "Option<Bytes>" }, payload: {} },
+};
+const api = await ApiPromise.create({
+  provider: new WsProvider(process.env.CHAIN_WS ?? "ws://127.0.0.1:9944"),
+  noInitWarn: true,
+  signedExtensions: CHECK_PQ_SIGNED_EXTENSIONS,
+});
+api.registry.setSignedExtensions(api.registry.signedExtensions, {
+  ...(api.registry._userExtensions || {}),
+  ...CHECK_PQ_SIGNED_EXTENSIONS,
+});
 const keyring = new Keyring({ type: "sr25519" });
 const watchdog = process.env.WATCHDOG_URI ? keyring.addFromUri(process.env.WATCHDOG_URI) : null;
 const oracle = process.env.ORACLE_URI ? keyring.addFromUri(process.env.ORACLE_URI) : null;
