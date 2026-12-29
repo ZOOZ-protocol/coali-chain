@@ -438,7 +438,7 @@ fn wrapped_certified_votes_keep_their_level_price() {
 		let gw_pair = key("//gateway");
 		let l2 = signed_certified(D_MULTI, "wrap-l2", 11, 0, &app_pair);
 		let l3 = signed_certified(D_MULTI, "wrap-l3", 12, 1, &gw_pair);
-		let wrapped_l2 = RuntimeCall::Utility(pallet_utility::Call::batch {
+		let wrapped_l2 = RuntimeCall::Utility(pallet_utility::Call::batch_all {
 			calls: vec![
 				remark(),
 				RuntimeCall::Multisig(pallet_multisig::Call::as_multi_threshold_1 {
@@ -515,7 +515,7 @@ fn payment_quote_matches_the_paid_fee() {
 		let vote = signed_plain_vote(D1, "quote-vote", [21; 32]);
 		let l2 = signed_certified(D1, "quote-l2", 22, 0, &app_pair);
 		let l3 = signed_certified(D1, "quote-l3", 23, 1, &gw_pair);
-		let mixed = RuntimeCall::Utility(pallet_utility::Call::batch {
+		let mixed = RuntimeCall::Utility(pallet_utility::Call::batch_all {
 			calls: vec![
 				signed_plain_vote(D1, "quote-mix-vote", [24; 32]),
 				signed_certified(D1, "quote-mix-l2", 25, 0, &app_pair),
@@ -527,5 +527,125 @@ fn payment_quote_matches_the_paid_fee() {
 			assert!(ok, "{name} must succeed");
 			assert_eq!(quote, paid, "{name} quote {quote} paid {paid}");
 		}
+	});
+}
+
+fn validate_call(who: AccountId, call: &RuntimeCall) -> Result<(), TransactionValidityError> {
+	let info = call.get_dispatch_info();
+	ChargeTransactionPayment::from(0)
+		.validate(
+			RuntimeOrigin::signed(who),
+			call,
+			&info,
+			call.encoded_size() + 100,
+			(),
+			&sp_runtime::traits::TxBaseImplication(()),
+			TransactionSource::External,
+		)
+		.map(|_| ())
+}
+
+fn assert_custom(who: AccountId, call: &RuntimeCall, code: u8) {
+	let err = validate_call(who, call).expect_err("certified call in a partial wrapper must be refused");
+	assert_eq!(err, TransactionValidityError::Invalid(InvalidTransaction::Custom(code)));
+}
+
+#[test]
+fn certified_votes_are_refused_in_partial_batches_and_open_multisig() {
+	ready().execute_with(|| {
+		let certified_vote = signed_certified(D1, "refuse-l2", 31, 0, &key("//app"));
+		let batch = RuntimeCall::Utility(pallet_utility::Call::batch {
+			calls: vec![certified_vote.clone()],
+		});
+		assert!(protocol_fee::protocol_in_partial_batch_or_open_multisig(&batch));
+		assert_custom(app(), &batch, 220);
+
+		let force = RuntimeCall::Utility(pallet_utility::Call::force_batch {
+			calls: vec![certified_vote.clone()],
+		});
+		assert_custom(app(), &force, 220);
+
+		let nested = RuntimeCall::Utility(pallet_utility::Call::batch {
+			calls: vec![RuntimeCall::Utility(pallet_utility::Call::force_batch {
+				calls: vec![certified_vote.clone()],
+			})],
+		});
+		assert_custom(app(), &nested, 220);
+
+		let proxied = RuntimeCall::Proxy(pallet_proxy::Call::proxy {
+			real: app().into(),
+			force_proxy_type: None,
+			call: Box::new(batch),
+		});
+		assert_custom(app(), &proxied, 220);
+
+		let open_multi = RuntimeCall::Multisig(pallet_multisig::Call::as_multi {
+			threshold: 2,
+			other_signatories: vec![AccountId::from([8u8; 32]), AccountId::from([7u8; 32])],
+			maybe_timepoint: None,
+			call: Box::new(certified_vote),
+			max_weight: frame_support::weights::Weight::zero(),
+		});
+		assert_custom(app(), &open_multi, 220);
+	});
+}
+
+#[test]
+fn batch_all_certified_votes_pay_their_levels_and_the_remark_weight() {
+	ready().execute_with(|| {
+		let app_pair = key("//app");
+		let gw_pair = key("//gateway");
+		let batch = RuntimeCall::Utility(pallet_utility::Call::batch_all {
+			calls: vec![
+				signed_certified(D1, "all-l2", 32, 0, &app_pair),
+				signed_certified(D1, "all-l3", 33, 1, &gw_pair),
+				remark(),
+			],
+		});
+		assert!(!protocol_fee::protocol_in_partial_batch_or_open_multisig(&batch));
+		let (quote, paid, ok) = signed_quote_and_pay(app(), batch);
+		assert!(ok, "batch_all certified votes must succeed");
+		assert_eq!(quote, paid, "batch_all quote {quote} paid {paid}");
+		let flat2 = pallet_zooz_economy::Pallet::<Runtime>::level2_fee();
+		let flat3 = pallet_zooz_economy::Pallet::<Runtime>::level3_fee();
+		assert!(paid > flat2 + flat3, "remark weight must be added");
+		assert!((usd(flat2) - 0.20).abs() < 0.0001);
+		assert!((usd(flat3) - 0.50).abs() < 0.0001);
+		assert!(usd(paid) > 0.70 && usd(paid) < 0.90, "batch_all paid ${:.4}", usd(paid));
+	});
+}
+
+#[test]
+fn failed_certified_vote_in_batch_all_keeps_only_the_weight_fee() {
+	ready().execute_with(|| {
+		let app_pair = key("//app");
+		let batch = RuntimeCall::Utility(pallet_utility::Call::batch_all {
+			calls: vec![
+				signed_certified([9; 16], "all-fail", 34, 0, &app_pair),
+				remark(),
+			],
+		});
+		let success = {
+			let info = batch.get_dispatch_info();
+			protocol_fee::success_fee(&batch, (batch.encoded_size() + 100) as u32, &info, 0)
+		};
+		let (paid, ok) = charge_as(app(), &batch);
+		assert!(!ok, "batch_all must fail when the certified vote fails");
+		assert!(paid < success, "failed batch_all paid {paid} success {success}");
+		assert!(usd(paid) > 0.04 && usd(paid) < 0.20, "failed batch_all paid ${:.4}", usd(paid));
+	});
+}
+
+#[test]
+fn level1_batch_with_an_uncertified_vote_stays_allowed() {
+	ready().execute_with(|| {
+		let batch = RuntimeCall::Utility(pallet_utility::Call::batch {
+			calls: vec![remark(), signed_plain_vote(D1, "plain-batch", [35; 32])],
+		});
+		assert!(!protocol_fee::protocol_in_partial_batch_or_open_multisig(&batch));
+		assert!(validate_call(app(), &batch).is_ok());
+		let (paid, ok) = charge_as(app(), &batch);
+		assert!(ok, "level 1 batch must succeed");
+		assert!(paid > 0);
 	});
 }

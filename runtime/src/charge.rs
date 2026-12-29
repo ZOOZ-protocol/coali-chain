@@ -9,7 +9,8 @@
 //! this extension's `validate` runs.
 //!
 //! Certified votes and trusts pay their KYC level. A stale oracle refuses those calls; level 1
-//! keeps the last price.
+//! keeps the last price. Level 2 and 3 are refused inside `if_else`, `batch`, `force_batch`,
+//! and open multisig (`as_multi` / `approve_as_multi` with threshold above 1).
 
 use codec::{Decode, DecodeWithMemTracking, Encode};
 use frame_support::{dispatch::DispatchResult, weights::Weight};
@@ -95,6 +96,9 @@ impl TransactionExtension<RuntimeCall> for ChargeTransactionPayment {
 		};
 		if protocol_fee::protocol_inside_if_else(call) {
 			return Err(InvalidTransaction::Custom(219).into());
+		}
+		if protocol_fee::protocol_in_partial_batch_or_open_multisig(call) {
+			return Err(InvalidTransaction::Custom(220).into());
 		}
 		if protocol_fee::requires_fresh_price(call)
 			&& !pallet_zooz_economy::Pallet::<Runtime>::price_fresh()
