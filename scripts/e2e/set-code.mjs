@@ -7,6 +7,9 @@ import { ApiPromise, WsProvider } from "@polkadot/api";
 import { Keyring } from "@polkadot/keyring";
 import { u8aToHex } from "@polkadot/util";
 import { blake2AsU8a, cryptoWaitReady } from "@polkadot/util-crypto";
+import {
+  CHECK_PQ_SIGNED_EXTENSIONS, ensurePqExtensionRegistered,
+} from "../../relayer/pqExtension.mjs";
 
 const [sudoPath, wasmPath, expected, ws = "wss://rpc.testnet.zooz.network"] = process.argv.slice(2);
 if (!expected) throw new Error("usage: node set-code.mjs <sudo.json> <wasm> <blake2-256> [ws]");
@@ -15,7 +18,12 @@ const hash = u8aToHex(blake2AsU8a(code, 256));
 if (hash !== expected) throw new Error(`file hash ${hash} is not the release hash ${expected}`);
 
 await cryptoWaitReady();
-const api = await ApiPromise.create({ provider: new WsProvider(ws), noInitWarn: true });
+const api = await ApiPromise.create({
+  provider: new WsProvider(ws),
+  noInitWarn: true,
+  signedExtensions: CHECK_PQ_SIGNED_EXTENSIONS,
+});
+ensurePqExtensionRegistered(api);
 const sudo = new Keyring({ type: "sr25519" }).addFromUri(JSON.parse(readFileSync(sudoPath, "utf8")).secretPhrase);
 if ((await api.query.sudo.key()).toString() !== sudo.address) throw new Error("this key is not the chain's sudo key");
 const before = api.runtimeVersion.specVersion.toNumber();
